@@ -1,8 +1,9 @@
 from datetime import datetime
-from flask_login import UserMixin
+from flask_login import UserMixin, login_user
 from werkzeug.security import generate_password_hash, check_password_hash
 from cryptography.fernet import Fernet
 import os
+import secrets
 import pytz
 from dotenv import load_dotenv
 from app import db, login_manager
@@ -43,23 +44,41 @@ class User(UserMixin, db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     last_login = db.Column(db.DateTime)
-    
+
+    # Rotated on every password change so existing sessions/remember-me
+    # cookies (which embed this via get_id()) stop authenticating - without
+    # it a password reset doesn't actually revoke access already granted to
+    # a stolen/forgotten session.
+    session_token = db.Column(db.String(32), default=lambda: secrets.token_hex(16))
+
     # Relationships
     accounts = db.relationship('TradingAccount', backref='user', lazy='dynamic', cascade='all, delete-orphan')
     logs = db.relationship('ActivityLog', backref='user', lazy='dynamic', cascade='all, delete-orphan')
-    
+
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
-    
+        self.session_token = secrets.token_hex(16)
+
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)
-    
+
     def get_active_accounts(self):
         return self.accounts.filter_by(is_active=True).all()
-    
+
     def get_primary_account(self):
         return self.accounts.filter_by(is_active=True, is_primary=True).first()
-    
+
+    def get_id(self):
+        # Self-heal a missing token (row inserted outside the ORM default,
+        # or this code deployed before the 007/013 migration backfilled it)
+        # rather than embed "None" in the session id - load_user() would
+        # then reject every request for this user, including a fresh login,
+        # since a freshly-issued session carries the same broken id.
+        if not self.session_token:
+            self.session_token = secrets.token_hex(16)
+            db.session.commit()
+        return f'{self.id}:{self.session_token}'
+
     def __repr__(self):
         return f'<User {self.username}>'
 
@@ -91,6 +110,11 @@ class TradingAccount(db.Model):
     last_positions_data = db.Column(db.JSON)
     last_holdings_data = db.Column(db.JSON)
     last_data_update = db.Column(db.DateTime)
+
+    # Cached analyzer (paper-trading) mode - refreshed on a longer interval
+    # than funds since it rarely changes (see ExtendedOpenAlgoAPI.analyzerstatus)
+    last_analyzer_mode = db.Column(db.Boolean)
+    last_analyzer_check = db.Column(db.DateTime)
     
     # Unique constraint for user and account name
     __table_args__ = (
@@ -608,6 +632,62 @@ class TradingSettings(db.Model):
 
         db.session.commit()
 
+class AppSettings(db.Model):
+    """Singleton table for platform-wide feature toggles (admin-controlled).
+
+    AlgoMirror ships as a multi-strategy execution platform, but some
+    deployments only use it to view accounts/positions from strategies run
+    elsewhere (e.g. an external SDK/bot). strategy_engine_enabled lets an
+    admin turn off the strategy execution surface (Strategy Builder, Risk
+    Manager, Supertrend Exit, Order Poller, and the broker-position
+    reconciliation banner) without touching code.
+
+    The privacy_hide_* fields are Privacy Mode: each one masks (as a fixed "••••") that
+    category of sensitive data everywhere it's shown, the moment it's
+    saved - no separate on/off switch. Account name, quantity, average
+    price, P&L, and value can each be toggled independently - LTP is
+    never a candidate, since it's public market data rather than personal
+    exposure.
+    """
+    __tablename__ = 'app_settings'
+
+    id = db.Column(db.Integer, primary_key=True)
+    strategy_engine_enabled = db.Column(db.Boolean, default=True, nullable=False)
+    privacy_hide_account_name = db.Column(db.Boolean, default=True, nullable=False)
+    privacy_hide_quantity = db.Column(db.Boolean, default=True, nullable=False)
+    privacy_hide_avg_price = db.Column(db.Boolean, default=True, nullable=False)
+    privacy_hide_pnl = db.Column(db.Boolean, default=True, nullable=False)
+    privacy_hide_value = db.Column(db.Boolean, default=True, nullable=False)
+    updated_at = db.Column(db.DateTime, default=get_ist_now, onupdate=get_ist_now)
+
+    @staticmethod
+    def get():
+        """Fetch the singleton settings row, creating it with defaults if missing."""
+        settings = AppSettings.query.first()
+        if not settings:
+            settings = AppSettings(strategy_engine_enabled=True)
+            db.session.add(settings)
+            db.session.commit()
+        return settings
+
+    def privacy_fields_string(self):
+        """Space-separated list of categories Privacy Mode is configured to
+        hide, for direct use in the <html data-privacy-fields="..."> attribute
+        the CSS masking rules key off of."""
+        fields = []
+        if self.privacy_hide_account_name:
+            fields.append('account')
+        if self.privacy_hide_quantity:
+            fields.append('qty')
+        if self.privacy_hide_avg_price:
+            fields.append('avgprice')
+        if self.privacy_hide_pnl:
+            fields.append('pnl')
+        if self.privacy_hide_value:
+            fields.append('value')
+        return ' '.join(fields)
+
+
 class MarginRequirement(db.Model):
     __tablename__ = 'margin_requirements'
 
@@ -785,7 +865,7 @@ class MarginTracker(db.Model):
     __tablename__ = 'margin_trackers'
 
     id = db.Column(db.Integer, primary_key=True)
-    account_id = db.Column(db.Integer, db.ForeignKey('trading_accounts.id'), nullable=False)
+    account_id = db.Column(db.Integer, db.ForeignKey('trading_accounts.id'), nullable=False, unique=True)
 
     # Available margins
     total_available_margin = db.Column(db.Float, default=0)
@@ -809,15 +889,17 @@ class MarginTracker(db.Model):
 
     def update_margins(self, funds_data):
         """Update margins from funds API response"""
+        # OpenAlgo's funds fields are strings (e.g. "availablecash": "320.66") -
+        # cast explicitly so these Float columns don't end up holding text.
         # OpenAlgo returns 'availablecash' which is already net of used margin
-        self.total_available_margin = funds_data.get('availablecash', 0)
+        self.total_available_margin = float(funds_data.get('availablecash', 0) or 0)
         # OpenAlgo returns 'utiliseddebits' for margin currently in use
-        self.used_margin = funds_data.get('utiliseddebits', 0)
+        self.used_margin = float(funds_data.get('utiliseddebits', 0) or 0)
         # availablecash is already the free margin (broker has deducted utiliseddebits)
         self.free_margin = self.total_available_margin
-        self.span_margin = funds_data.get('spanmargin', 0)
-        self.exposure_margin = funds_data.get('exposuremargin', 0)
-        self.option_premium = funds_data.get('optionpremium', 0)
+        self.span_margin = float(funds_data.get('spanmargin', 0) or 0)
+        self.exposure_margin = float(funds_data.get('exposuremargin', 0) or 0)
+        self.option_premium = float(funds_data.get('optionpremium', 0) or 0)
         self.last_updated = datetime.utcnow()
         # Handle None case for update_count
         if self.update_count is None:
@@ -917,4 +999,78 @@ class RiskEvent(db.Model):
 
 @login_manager.user_loader
 def load_user(user_id):
-    return User.query.get(int(user_id))
+    # user_id is "{id}:{session_token}" (see User.get_id()) - a mismatched
+    # token means the password was reset since this session/remember-me
+    # cookie was issued, so treat it as logged out.
+    try:
+        raw_id, token = user_id.split(':', 1)
+        user = User.query.get(int(raw_id))
+    except (ValueError, TypeError):
+        return None
+    if not user:
+        return None
+    if not user.session_token:
+        # Row predates the session_token migration/backfill, or was
+        # inserted outside the ORM default - self-heal via get_id() rather
+        # than reject, or this user could never authenticate again (a
+        # fresh login embeds this same "None" token and hits the same
+        # rejection). get_id() alone only fixes the DB row - the session
+        # cookie still carries the old "id:None" id, so without re-running
+        # login_user() here the next request re-reads that stale cookie and
+        # gets logged out again a moment later.
+        user.get_id()
+        login_user(user)
+        return user
+    if user.session_token != token:
+        return None
+    return user
+
+
+class DailyClose(db.Model):
+    """One official daily close for one instrument, stored once for every account.
+
+    Open lots are valued from daily closes, and the Zerodha-backed accounts no
+    longer have a broker that serves them. The prices do not depend on the
+    account, so they are fetched once (outside trading hours, from the primary
+    account) and every OpenAlgo instance reads them through /prices/api/v1/history.
+    Only days a symbol was held are kept.
+    """
+    __tablename__ = 'daily_closes'
+
+    symbol = db.Column(db.String(64), primary_key=True)
+    exchange = db.Column(db.String(16), primary_key=True)
+    trade_date = db.Column(db.Date, primary_key=True)
+    close = db.Column(db.Float, nullable=False)
+
+    def __repr__(self):
+        return f'<DailyClose {self.exchange}:{self.symbol} {self.trade_date} {self.close}>'
+
+
+class PriceSymbol(db.Model):
+    """What the price store holds, and wants, for one instrument.
+
+    covered_from..covered_to is the span the filler has fetched (a day inside it
+    with no row is a holiday, not a gap). wanted_from..wanted_to is the widest
+    span a caller asked for that the store could not fully serve; the filler
+    works through it after the market closes. status 'no_data' marks an
+    instrument no source knows (renamed, delisted), so it is reported and not
+    retried every day.
+    """
+    __tablename__ = 'price_symbols'
+
+    symbol = db.Column(db.String(64), primary_key=True)
+    exchange = db.Column(db.String(16), primary_key=True)
+    covered_from = db.Column(db.Date)
+    covered_to = db.Column(db.Date)
+    wanted_from = db.Column(db.Date)
+    wanted_to = db.Column(db.Date)
+    # Latest end date any caller asked for: an open position is asked up to today, a
+    # closed one only to its exit day, which is how the filler tells which need a daily bar.
+    asked_to = db.Column(db.Date)
+    requested_at = db.Column(db.DateTime)
+    checked_at = db.Column(db.DateTime)
+    status = db.Column(db.String(16), default='ok', nullable=False)  # 'ok' | 'no_data'
+    note = db.Column(db.String(200))
+
+    def __repr__(self):
+        return f'<PriceSymbol {self.exchange}:{self.symbol} {self.covered_from}..{self.covered_to} {self.status}>'

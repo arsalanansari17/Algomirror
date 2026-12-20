@@ -57,6 +57,16 @@ class Config:
 
     
     # Session configuration
+    # Substring of the host_url of the account whose quotes supply prev_close
+    # for every holding's Day Chg % (pick one whose broker key has market data).
+    # Empty = each account uses its own quotes.
+    QUOTE_SOURCE_HOST = os.environ.get('QUOTE_SOURCE_HOST', '')
+    # Small text in the corner of the P&L plots and their share image; empty = none.
+    PLOT_WATERMARK = os.environ.get('PLOT_WATERMARK', '')
+    # Retired accounts whose ledger is served by a read-only OpenAlgo archive (no broker).
+    # They are set INACTIVE so Holdings, Positions, Funds and the rest skip them, and are
+    # added back only on the P&L pages (comma-separated account names).
+    ARCHIVE_ACCOUNTS = [n.strip() for n in os.environ.get('ARCHIVE_ACCOUNTS', '').split(',') if n.strip()]
     SESSION_TYPE = os.environ.get('SESSION_TYPE') or 'filesystem'
     SESSION_FILE_DIR = os.environ.get('SESSION_FILE_DIR') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'flask_session')
     SESSION_FILE_THRESHOLD = 500  # Max number of sessions to store

@@ -1,16 +1,16 @@
 {% extends "layout.html" %}
 
-{% block title %}WebSocket Monitor - AlgoMirror{% endblock %}
+{% block title %}WebSocket Monitor - SkyShieldEdge{% endblock %}
 
 {% block content %}
-<div class="container mx-auto px-4 py-6">
+<div>
     <!-- Header -->
-    <div class="flex justify-between items-center mb-6">
+    <div class="flex justify-between items-center flex-wrap gap-3 mb-6">
         <div>
-            <h1 class="text-3xl font-bold">WebSocket Monitor</h1>
+            <h1 class="text-3xl font-bold tracking-tight">WebSocket Monitor</h1>
             <p class="text-base-content/70 mt-1">Real-time WebSocket connection status and subscriptions</p>
         </div>
-        <div class="flex gap-3 items-center">
+        <div class="flex flex-wrap gap-3 items-center">
             <!-- Auto-refresh indicator -->
             <div class="badge badge-ghost gap-2">
                 <span class="loading loading-spinner loading-xs"></span>

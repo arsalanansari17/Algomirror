@@ -1,6 +1,6 @@
 {% extends "layout.html" %}
 
-{% block title %}Margin Requirements - AlgoMirror{% endblock %}
+{% block title %}Margin Requirements - SkyShieldEdge{% endblock %}
 
 {% block head %}
 <style>
@@ -75,20 +75,23 @@
         min-width: 300px;
         max-width: 400px;
     }
+    @media (max-width: 767.98px) {
+        .instrument-tab { padding: 0.5rem; font-size: 0.875rem; }
+    }
 </style>
 {% endblock %}
 
 {% block content %}
-<div class="container mx-auto px-4 py-8">
-    <div class="flex justify-between items-center mb-6">
-        <div class="flex items-center gap-4">
+<div>
+    <div class="flex justify-between items-center flex-wrap gap-3 mb-6">
+        <div class="flex items-center gap-2 sm:gap-4">
             <a href="{{ url_for('margin.dashboard') }}" class="btn btn-ghost btn-sm">
                 <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
                 </svg>
                 Back
             </a>
-            <h1 class="text-3xl font-bold text-base-content">Margin Requirements</h1>
+            <h1 class="text-3xl font-bold tracking-tight">Margin Requirements</h1>
         </div>
         <button onclick="saveAllRequirements(this)" class="btn btn-primary">
             <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">

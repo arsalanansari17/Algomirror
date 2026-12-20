@@ -66,3 +66,7 @@ migrations/versions/*.pyc
 
 # Old reference implementation
 docs/Algomirror-master/
+# Local working notes and Claude settings (kept out of this public repo)
+TODO.md
+KNOWN_ISSUES.md
+.claude/settings.local.json

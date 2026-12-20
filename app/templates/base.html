@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" class="theme-loading">
+<html lang="en" class="theme-loading" data-privacy-fields="{{ privacy_fields_string }}">
 <head>
     <style>
         /* Prevent theme flash on page load */
@@ -15,12 +15,20 @@
             document.documentElement.classList.remove('theme-loading');
             document.documentElement.classList.add('theme-ready');
         })();
+        // Phone toolbars (Holdings, Positions): the search icon opens a full-width search.
+        function openToolbarSearch(toolbarId, inputId) {
+            document.getElementById(toolbarId).classList.add('searching');
+            document.getElementById(inputId).focus();
+        }
+        function closeToolbarSearch(toolbarId) {
+            document.getElementById(toolbarId).classList.remove('searching');
+        }
     </script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="AlgoMirror - Multi-account OpenAlgo management platform">
+    <meta name="description" content="SkyShieldEdge - Multi-account OpenAlgo management platform">
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <title>{% block title %}AlgoMirror{% endblock %}</title>
+    <title>{% block title %}SkyShieldEdge{% endblock %}</title>
 
     <!-- Favicon -->
     <link rel="shortcut icon" href="{{ url_for('static', filename='favicon/favicon.ico') }}">
@@ -30,10 +38,7 @@
     <link rel="manifest" href="{{ url_for('static', filename='favicon/site.webmanifest') }}">
     
     <!-- Tailwind CSS with DaisyUI -->
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/compiled.css') }}">
-    
-    <!-- Socket.IO -->
-    <script src="{{ url_for('static', filename='js/socket.io.min.js') }}"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/compiled.css') }}?v={{ asset_version('css/compiled.css') }}">
     
     <!-- CSRF Token Helper -->
     <script>
@@ -118,8 +123,9 @@
     <div class="toast toast-top toast-end z-50"></div>
     
     <!-- Scripts -->
-    <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
-    <script src="{{ url_for('static', filename='js/navbar.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/theme.js') }}?v={{ asset_version('js/theme.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/navbar.js') }}?v={{ asset_version('js/navbar.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/mobile_tables.js') }}?v={{ asset_version('js/mobile_tables.js') }}"></script>
     
     <script>
         function showToast(message, type = 'info') {

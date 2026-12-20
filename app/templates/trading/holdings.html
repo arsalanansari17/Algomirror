@@ -1,174 +1,934 @@
 {% extends "layout.html" %}
-{% from 'macros/account_badge.html' import account_badge, account_dot, get_account_badge_color %}
+{% from 'macros/account_filter.html' import account_filter %}
+{% from 'macros/ui.html' import button, button_toggle_base, badge, card, card_header, card_title, card_description, card_content, input as ui_input, sortable_th %}
+{% from 'macros/icons.html' import accounts as icon_merge, trending_up, trending_down %}
 
-{% block title %}Holdings - AlgoMirror{% endblock %}
+{# Matches OpenAlgo's own approach: one shared formatPercent()/formatCurrency()
+   helper reused everywhere, instead of repeating the "+" if x >= 0 else ""
+   sign-prefix logic inline at every call site (Holdings.tsx:53-55). #}
+{% macro signed_pct(value, undefined_text='0.00') %}{% if value is not defined or value is none %}{{ undefined_text }}%{% else %}{{ "+" if value > 0 else "" }}{{ "%.2f"|format(value) }}%{% endif %}{% endmacro %}
+{# The sign goes before the rupee sign (-₹3,752.57, never ₹-3,752.57). #}
+{% macro fmt_currency(value, undefined_text='0.00') %}{% if value is not defined or value is none %}₹{{ undefined_text }}{% elif value < 0 %}-₹{{ (-value)|inr }}{% else %}₹{{ value|inr }}{% endif %}{% endmacro %}
+{% macro fmt_qty(value) %}{{ ((value or 0)|float|inr)[:-3] }}{% endmacro %}
+{# Holdings.tsx's footer P&L cell manually concatenates a "+" sign that
+   formatCurrency() itself never adds (`${sign}${formatCurrency(value)}`) -
+   this is that same sign, for the one place SkyShieldEdge shows it (the table
+   footer; the stat cards above use the icon instead of a "+" for the same
+   purpose). #}
+{% macro signed_currency(value, undefined_text='0.00') %}{% if value is not defined or value is none %}₹{{ undefined_text }}{% elif value < 0 %}-₹{{ (-value)|inr }}{% else %}+₹{{ value|inr }}{% endif %}{% endmacro %}
+{% macro fmt_pct(value, undefined_text=none) %}{% if value is not defined or value is none %}{{ undefined_text if undefined_text is not none else "0.00%" }}{% else %}{{ "%.2f"|format(value) }}%{% endif %}{% endmacro %}
+{% macro pct_class(value) %}{{ 'text-green-600' if value is defined and value is not none and value > 0 else 'text-red-600' if value is defined and value is not none and value < 0 else 'text-muted-foreground' }}{% endmacro %}
+
+{% block title %}Holdings - SkyShieldEdge{% endblock %}
 
 {% block page_title %}Holdings{% endblock %}
 
 {% block content %}
-<div class="space-y-6">
-    <!-- Header -->
-    <div class="flex justify-between items-center">
-        <div>
-            <h1 class="text-3xl font-bold">Holdings</h1>
-            <p class="text-base-content/70 mt-1">
-                {{ "Showing holdings for selected account" if single_account else "Showing holdings across all accounts" }}
-            </p>
+{% set single_account = selected_account_ids|length == 1 %}
+{# Row Add / Exit buttons, shared look on Holdings and Positions. The hover
+   text colour is set here because DaisyUI's btn-outline hover otherwise
+   swaps it to base-100 (black on the dark theme, white on the light one). #}
+{% set ROW_ADD_BTN = 'btn btn-outline btn-xs h-7 px-3 border-green-600/40 text-green-600 hover:bg-green-600/10 hover:border-green-600 hover:text-green-600' %}
+{% set ROW_EXIT_BTN = 'btn btn-outline btn-xs h-7 px-3 border-red-600/40 text-red-600 hover:bg-red-600/10 hover:border-red-600 hover:text-red-600' %}
+{# Neutral shape, dynamic color set separately - matches OpenAlgo's own
+   Badge on Holdings' Day's P&L (bg-green-500/10 text-green-600 etc). Not
+   routed through badge('secondary') - that variant hardcodes a text
+   color, which JS's success/error toggle can't safely override (two
+   utility classes in the same category have no defined winner - see the
+   Positions merge-view fix for the same issue). #}
+{% set PNL_BADGE_SHAPE = 'inline-flex items-center justify-center rounded-full border px-2 py-0.5 text-xs font-medium w-fit' %}
+{% set selected_ids_eff = selected_account_ids %}
+{% set acct_label = 'All accounts' if (not selected_ids_eff or selected_ids_eff|length == accounts|length) else ((accounts|selectattr('id', 'equalto', selected_ids_eff[0])|map(attribute='account_name')|first) if selected_ids_eff|length == 1 else (selected_ids_eff|length ~ ' accounts')) %}
+<div class="space-y-3 md:space-y-6">
+    <!-- Toolbar. Phones: "All accounts · Merged" opens the Filter & sort sheet,
+         then search, filter (with the count of active filters) and the ⋮ menu.
+         Desktop: the page title, the account picker and an always-open search. -->
+    <div id="holdingsToolbar" class="page-toolbar flex items-center gap-1 md:gap-2">
+        <div class="toolbar-lead flex-1 min-w-0 flex items-center gap-3">
+            <h1 class="hidden md:block text-2xl font-bold tracking-tight">Holdings</h1>
+            <button type="button" class="toolbar-context md:hidden" onclick="holdingsFiltersModal.showModal()">
+                <b>{{ acct_label }}</b>{% if not single_account and accounts|length > 1 %}<span id="ctxMerge"> · Per account</span>{% endif %}
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="hidden md:block">{{ account_filter(accounts, selected_account_ids, 'trading.holdings') }}</div>
         </div>
-        
-        <div class="flex gap-2 items-center">
-            <!-- Account Filter Dropdown -->
-            {% if accounts|length > 1 %}
-            <select class="select select-bordered select-sm h-9 min-w-[180px]" onchange="window.location.href = this.value">
-                <option value="{{ url_for('trading.holdings') }}" {{ 'selected' if not single_account else '' }}>All Accounts</option>
-                {% for account in accounts %}
-                <option value="{{ url_for('trading.holdings', account=account.id) }}" {{ 'selected' if single_account and selected_account_id == account.id else '' }}>
-                    {{ account.account_name }}
-                </option>
-                {% endfor %}
-            </select>
-            {% endif %}
-
-            <button onclick="location.reload()" class="btn btn-primary btn-sm h-9">
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
-                Refresh
-            </button>
-
-            <button onclick="exportToCSV('holdings')" class="btn btn-success btn-sm h-9">
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-                Export CSV
-            </button>
+        {% if holdings_data %}
+        <div id="holdingsSearchWrap" class="toolbar-search relative hidden md:block md:w-64">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
+            <input type="text" id="holdingsSearch" placeholder="Search stock" autocomplete="off" class="{{ ui_input('pl-8 pr-8') }}" oninput="applyHoldingsFilters()">
+            <button type="button" id="holdingsSearchClear" onclick="clearHoldingsSearch()" aria-label="Clear search" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">&times;</button>
+        </div>
+        <button type="button" id="holdingsSearchOpen" class="toolbar-icon md:hidden" onclick="openHoldingsSearch()" aria-label="Search">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="m20 20-3.5-3.5"/></svg>
+        </button>
+        <button type="button" id="holdingsSearchCancel" class="toolbar-cancel hidden" onclick="closeHoldingsSearch()">Cancel</button>
+        {% endif %}
+        <button type="button" id="holdingsFiltersBtn" onclick="holdingsFiltersModal.showModal()" class="toolbar-icon md:w-auto md:px-3 md:gap-2 md:border md:border-base-300" aria-label="Filter and sort">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 md:h-4 md:w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+            <span class="hidden md:inline text-sm">Filter &amp; sort</span>
+            <span id="holdingsFiltersCount" class="toolbar-badge hidden"></span>
+        </button>
+        <div class="dropdown dropdown-end toolbar-more">
+            <div tabindex="0" role="button" class="toolbar-icon md:border md:border-base-300" aria-label="More">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 md:h-4 md:w-4" fill="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+            </div>
+            <ul tabindex="0" class="dropdown-content z-40 menu p-1.5 shadow-lg bg-base-100 border border-base-300 rounded-xl w-52 mt-1 text-sm">
+                <li><a onclick="location.reload()">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5"/></svg>Refresh</a></li>
+                {% if holdings_data %}
+                <li><a onclick="exportToCSV('holdings')">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Export CSV</a></li>
+                {% endif %}
+            </ul>
         </div>
     </div>
 
     {% if holdings_data or statistics %}
-    <!-- Portfolio Summary -->
-    <div class="stats shadow w-full">
-        <div class="stat">
-            <div class="stat-title">Total Holdings</div>
-            <div class="stat-value">{{ holdings_data|length }}</div>
+    {% macro stale_warning() %}
+    {# Amber triangle next to Day's P&L: some rows have no latest close. Tap (or hover
+       on desktop) for which and why. applyHoldingsFilters() fills the text and count. #}
+    <span class="stale-wrap hidden" data-stale-wrap>
+        <button type="button" class="stale-btn" onclick="toggleStalePop(event)" aria-label="Price warning">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+        </button>
+        <span class="stale-pop" data-stale-text></span>
+    </span>
+    {% endmacro %}
+    <!-- Summary, phones: one card like the broker apps. -->
+    <div class="summary-card md:hidden">
+        <div class="flex justify-between">
+            <div><div class="summary-label">Invested</div><div class="summary-big" data-stat="invested" data-pv="value">{{ fmt_currency(statistics.totalinvvalue) }}</div></div>
+            <div class="text-right"><div class="summary-label">Current</div><div class="summary-big" data-stat="current" data-pv="value">{{ fmt_currency(statistics.totalholdingvalue) }}</div></div>
         </div>
-        
-        <div class="stat">
-            <div class="stat-title">Total Investment</div>
-            <div class="stat-value text-primary">₹{{ "%.2f"|format(statistics.totalinvvalue) }}</div>
+        <hr>
+        <div class="summary-row {{ 'hidden' if statistics.totaldaypnl is not defined }}" data-stat-day>
+            <div class="summary-label">Day's P&amp;L {{ stale_warning() }}</div>
+            <div class="summary-val"><span data-stat="daypnl" data-sign data-pv="pnl">{{ signed_currency(statistics.totaldaypnl) }}</span><small data-stat="daypct" data-sign data-pv="pnl">({{ signed_pct(statistics.totaldaypnlpercentage) }})</small></div>
         </div>
-        
-        <div class="stat">
-            <div class="stat-title">Current Value</div>
-            <div class="stat-value text-info">₹{{ "%.2f"|format(statistics.totalholdingvalue) }}</div>
+        <div class="summary-row">
+            <div class="summary-label">Total P&amp;L</div>
+            <div class="summary-val"><span data-stat="totalpnl" data-sign data-pv="pnl">{{ signed_currency(statistics.totalprofitandloss) }}</span><small data-stat="totalpct" data-sign data-pv="pnl">({{ signed_pct(statistics.totalpnlpercentage) }})</small></div>
         </div>
-        
-        <div class="stat">
-            <div class="stat-title">Total P&L</div>
-            <div class="stat-value {{ 'text-success' if statistics.totalprofitandloss >= 0 else 'text-error' }}">
-                ₹{{ "%.2f"|format(statistics.totalprofitandloss) }}
+    </div>
+    <!-- Summary, desktop: four cards (OpenAlgo's layout). -->
+    <div class="hidden md:grid gap-4 md:grid-cols-4">
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Invested</div>
+                <div id="statInvested" data-stat="invested" data-pv="value" class="{{ card_title() }} text-2xl">{{ fmt_currency(statistics.totalinvvalue) }}</div>
             </div>
-            <div class="stat-desc">{{ "%.2f"|format(statistics.totalpnlpercentage) }}%</div>
+        </div>
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Current</div>
+                <div id="statCurrent" data-stat="current" data-pv="value" class="{{ card_title() }} text-2xl text-oaprimary">{{ fmt_currency(statistics.totalholdingvalue) }}</div>
+            </div>
+        </div>
+        <div class="{{ card() }} {{ 'hidden' if statistics.totaldaypnl is not defined }}" id="statDayPnlWrap" data-stat-day>
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }} flex items-center gap-1.5">Day's P&amp;L {{ stale_warning() }}</div>
+                {% set day_positive = statistics.totaldaypnl is defined and statistics.totaldaypnl >= 0 %}
+                <div class="{{ card_title() }} text-2xl flex items-center gap-2">
+                    <div id="statDayPnl" data-pv="pnl" class="flex items-center gap-1 {{ 'text-green-600' if day_positive else 'text-red-600' }}">
+                        <span id="statDayPnlIconUp" class="{{ '' if day_positive else 'hidden' }}">{{ trending_up('h-5 w-5') }}</span>
+                        <span id="statDayPnlIconDown" class="{{ 'hidden' if day_positive else '' }}">{{ trending_down('h-5 w-5') }}</span>
+                        <span id="statDayPnlText" data-stat="daypnl">{{ signed_currency(statistics.totaldaypnl) }}</span>
+                    </div>
+                    <div id="statDayPnlPct" data-pv="pnl" class="{{ PNL_BADGE_SHAPE }} {{ 'bg-green-500/10 text-green-600 border-green-500/30' if statistics.totaldaypnlpercentage is defined and statistics.totaldaypnlpercentage >= 0 else 'bg-red-500/10 text-red-600 border-red-500/30' }}">{{ signed_pct(statistics.totaldaypnlpercentage) }}</div>
+                </div>
+            </div>
+        </div>
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Total P&amp;L</div>
+                {% set total_positive = statistics.totalprofitandloss >= 0 %}
+                <div class="{{ card_title() }} text-2xl flex items-center gap-2">
+                    <div id="statTotalPnl" data-pv="pnl" class="flex items-center gap-1 {{ 'text-green-600' if total_positive else 'text-red-600' }}">
+                        <span id="statTotalPnlIconUp" class="{{ '' if total_positive else 'hidden' }}">{{ trending_up('h-5 w-5') }}</span>
+                        <span id="statTotalPnlIconDown" class="{{ 'hidden' if total_positive else '' }}">{{ trending_down('h-5 w-5') }}</span>
+                        <span id="statTotalPnlText" data-stat="totalpnl">{{ signed_currency(statistics.totalprofitandloss) }}</span>
+                    </div>
+                    <div id="statTotalPnlPct" data-pv="pnl" class="{{ PNL_BADGE_SHAPE }} {{ 'bg-green-500/10 text-green-600 border-green-500/30' if statistics.totalpnlpercentage >= 0 else 'bg-red-500/10 text-red-600 border-red-500/30' }}">{{ signed_pct(statistics.totalpnlpercentage) }}</div>
+                </div>
+            </div>
         </div>
     </div>
 
     {% if holdings_data %}
     <!-- Holdings Table -->
-    <div class="card bg-base-100 shadow-xl">
-        <div class="card-body">
-            <h2 class="card-title">Your Holdings</h2>
-            
-            <div class="overflow-x-auto">
-                <table class="table table-sm">
+    <div class="{{ card() }}">
+        <div class="{{ card_content('pt-0') }}">
+            <div class="pt-3 pb-4 flex items-center justify-between gap-3 list-head">
+                <span id="holdingsCount" class="ml-2 text-base font-semibold text-foreground">{{ holdings_data|length }} stock{{ '' if holdings_data|length == 1 else 's' }}</span>
+                <span id="holdingsSortLabel" class="md:hidden"></span>
+            </div>
+
+            <div class="overflow-x-auto mt-2">
+                <table class="table table-sm table-cards table-list list-holdings">
                     <thead>
                         <tr>
-                            {% if not single_account %}
-                            <th>Account</th>
-                            {% endif %}
-                            <th>Symbol</th>
-                            <th>Exchange</th>
-                            <th>Qty</th>
-                            <th>Avg Price</th>
-                            <th>LTP</th>
-                            <th>Current Value</th>
-                            <th>P&L</th>
-                            <th>P&L %</th>
-                            <th>Day Change</th>
+                            {{ sortable_th('sortHoldings', 'symbol', 'Trading Symbol', align_right=False) }}
+                            <th class="font-medium text-foreground">Exchange</th>
+                            {{ sortable_th('sortHoldings', 'qty', 'Quantity') }}
+                            {{ sortable_th('sortHoldings', 'avgprice', 'Avg. Price') }}
+                            {{ sortable_th('sortHoldings', 'ltp', 'LTP') }}
+                            <th class="font-medium text-foreground">Product</th>
+                            {{ sortable_th('sortHoldings', 'invested', 'Invested') }}
+                            {{ sortable_th('sortHoldings', 'current', 'Current') }}
+                            {{ sortable_th('sortHoldings', 'pnl', 'P&L') }}
+                            {{ sortable_th('sortHoldings', 'pnlpercent', 'P&L %') }}
+                            {{ sortable_th('sortHoldings', 'daychangepercent', 'Day Chg %') }}
+                            {{ sortable_th('sortHoldings', 'allocation', 'Allocation') }}
+                            <th class="text-center font-medium text-foreground">Actions</th>
                         </tr>
                     </thead>
-                    <tbody>
+                    <tbody id="holdingsTbody">
                         {% for holding in holdings_data %}
-                        <tr class="hover">
-                            {% if not single_account %}
-                            <td>
-                                <div class="flex items-center gap-2">
-                                    {{ account_dot(holding.account_id, holding.account_name + ' · ' + holding.broker) }}
-                                    <div>
-                                        <div class="text-xs font-medium">{{ holding.account_name }}</div>
-                                        <div class="text-xs opacity-50">{{ holding.broker }}</div>
-                                    </div>
+                        {% set t1 = holding.t1_quantity|float if holding.t1_quantity else 0 %}
+                        {% set pledged = holding.pledged_quantity|float if holding.pledged_quantity else 0 %}
+                        <tr class="hover"
+                            data-symbol="{{ holding.symbol|lower }}"
+                            data-symbol-display="{{ holding.symbol }}"
+                            data-exchange="{{ holding.exchange }}"
+                            data-product="{{ holding.product }}"
+                            data-has-t1="{{ '1' if t1 > 0 else '0' }}"
+                            data-has-pledged="{{ '1' if pledged > 0 else '0' }}"
+                            data-stale="{{ '1' if holding.price_stale and holding.ltp else '0' }}"
+                            data-asof="{{ holding.price_asof or '' }}"
+                            data-t1qty="{{ t1 }}"
+                            data-pledgedqty="{{ pledged }}"
+                            data-freeqty="{{ holding.quantity or 0 }}"
+                            data-qty="{{ holding.total_qty }}"
+                            data-avgprice="{{ holding.average_price or 0 }}"
+                            data-ltp="{{ holding.ltp or 0 }}"
+                            data-invested="{{ holding.invested }}"
+                            data-current="{{ holding.current }}"
+                            data-pnl="{{ holding.pnl or 0 }}"
+                            data-pnlpercent="{{ holding.pnlpercent or 0 }}"
+                            data-daychangepercent="{{ holding.day_change_percent if holding.day_change_percent is defined else 0 }}"
+                            data-daypnl="{{ holding.day_pnl_value if holding.day_pnl_value is defined else '' }}"
+                            data-dayprevcloseval="{{ holding.day_prevclose_value if holding.day_prevclose_value is defined else '' }}"
+                            data-allocation="{{ holding.allocation }}"
+                            data-strategy="{{ holding.strategy or '' }}"
+                            data-account-id="{{ holding.account_id }}"
+                            data-account-name="{{ holding.account_name }}"
+                            data-account-broker="{{ holding.broker }}">
+                            {# Account column removed to match OpenAlgo's plain Symbol cell. The
+                               manual strategy-tag popup is gone too: tags come from OpenAlgo's
+                               strategy book (app/utils/holding_tags.py). #}
+                            <td class="font-medium symbol-cell"{% if holding.strategy_detail %} title="Strategy book: {{ holding.strategy_detail }}"{% endif %}>{{ holding.symbol }}</td>
+                            <td class="exchange-cell"><span class="{{ badge('outline') }}">{{ holding.exchange }}</span></td>
+                            {# Matches OpenAlgo's QuantityCell exactly: badges + the free-qty
+                               number all inside ONE inline-flex span with a gap, plus
+                               whitespace-nowrap on the cell (OpenAlgo's base TableCell has this
+                               by default; DaisyUI's plain <td> doesn't) - without both, the
+                               browser was free to wrap the pledged/T1 badge onto its own line
+                               above the quantity number whenever the column got tight. #}
+                            <td class="qty-cell font-mono text-right whitespace-nowrap" data-pv="qty">
+                                <span class="inline-flex items-center gap-1.5">
+                                    <span class="qty-badges inline-flex items-center gap-1.5">
+                                        {% if t1 > 0 %}<span class="badge badge-sm bg-pink-500/10 text-pink-600 border border-pink-500/30 font-normal">T1: {{ t1|int }}</span>{% endif %}
+                                        {% if pledged > 0 %}<span class="badge badge-sm bg-pink-500/10 text-pink-600 border border-pink-500/30 font-normal">P: {{ pledged|int }}</span>{% endif %}
+                                    </span>
+                                    <span class="qty-value">{{ fmt_qty(holding.quantity) }}</span>
+                                </span>
+                            </td>
+                            <td class="avgprice-cell font-mono text-right" data-pv="avgprice">{{ fmt_currency(holding.average_price|float) if holding.average_price else "-" }}</td>
+                            {# price_stale: this row's price is not live or the latest stored close
+                               (see app/utils/holding_price.py); the asterisk says so instead of
+                               letting an old number pass for a current one. #}
+                            <td class="ltp-cell font-mono text-right whitespace-nowrap"{% if holding.price_stale %} title="Price may be stale: {{ holding.price_source or 'account' }}{% if holding.price_asof %}, as of {{ holding.price_asof }}{% endif %}"{% endif %}>{% if holding.price_stale and holding.ltp %}<span class="row-warn" aria-label="Price may be stale"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg></span>{% endif %}<span class="ltp-text">{{ fmt_currency(holding.ltp|float) if holding.ltp else "-" }}</span><span class="m-pct md:hidden {{ pct_class(holding.day_change_percent) }}">({{ signed_pct(holding.day_change_percent, undefined_text="–") if holding.day_change_percent is defined else "–" }})</span></td>
+                            <td class="product-cell"><span class="{{ badge('secondary') }}">{{ holding.product }}</span></td>
+                            <td class="invested-cell font-mono text-right" data-pv="value">{{ fmt_currency(holding.invested) }}</td>
+                            <td class="current-cell font-mono text-right" data-pv="value">{{ fmt_currency(holding.current) }}</td>
+                            {% set row_pnl_positive = holding.pnl|float >= 0 %}
+                            <td class="pnl-cell text-right font-medium whitespace-nowrap {{ 'text-green-600' if row_pnl_positive else 'text-red-600' }}" data-pv="pnl">
+                                <div class="flex items-center justify-end gap-1">
+                                    <span class="pnl-icon-up {{ '' if row_pnl_positive else 'hidden' }}">{{ trending_up('h-4 w-4') }}</span>
+                                    <span class="pnl-icon-down {{ 'hidden' if row_pnl_positive else '' }}">{{ trending_down('h-4 w-4') }}</span>
+                                    <span class="pnl-text">{{ signed_currency(holding.pnl|float if holding.pnl else none) }}</span>
+                                    <span class="m-pct md:hidden">({{ signed_pct(holding.pnlpercent|float if holding.pnlpercent else 0) }})</span>
                                 </div>
                             </td>
-                            {% endif %}
-                            <td class="font-semibold">{{ holding.symbol }}</td>
-                            <td>{{ holding.exchange }}</td>
-                            <td class="font-mono">{{ holding.quantity }}</td>
-                            <td class="font-mono">₹{{ "%.2f"|format(holding.avgprice|float) if holding.avgprice else "0.00" }}</td>
-                            <td class="font-mono">₹{{ "%.2f"|format(holding.ltp|float) if holding.ltp else "0.00" }}</td>
-                            <td class="font-mono">₹{{ "%.2f"|format((holding.quantity|float * holding.ltp|float)) if holding.ltp else "0.00" }}</td>
-                            <td class="font-mono {{ 'text-success' if holding.pnl|float >= 0 else 'text-error' }}">
-                                ₹{{ "%.2f"|format(holding.pnl|float) if holding.pnl else "0.00" }}
+                            <td class="pnlpercent-cell text-right {{ 'text-green-600' if holding.pnlpercent|float >= 0 else 'text-red-600' }}" data-pv="pnl">
+                                {{ signed_pct(holding.pnlpercent|float if holding.pnlpercent else 0) }}
                             </td>
-                            <td class="{{ 'text-success' if holding.pnlpercent|float >= 0 else 'text-error' }}">
-                                {{ "%.2f"|format(holding.pnlpercent|float) if holding.pnlpercent else "0.00" }}%
+                            <td class="daychg-cell text-right {{ pct_class(holding.day_change_percent) }}">
+                                {{ signed_pct(holding.day_change_percent, undefined_text="–") if holding.day_change_percent is defined else "–" }}
                             </td>
-                            <td class="{{ 'text-success' if holding.get('close') and holding.get('close')|float > 0 and holding.ltp|float > holding.get('close')|float else 'text-error' if holding.get('close') and holding.get('close')|float > 0 and holding.ltp|float < holding.get('close')|float else '' }}">
-                                {% if holding.get('close') and holding.get('close')|float > 0 %}
-                                    {{ "%.2f"|format(((holding.ltp|float - holding.get('close')|float) / holding.get('close')|float) * 100) }}%
-                                {% else %}
-                                    -
-                                {% endif %}
+                            <td class="allocation-cell font-mono text-right text-muted-foreground">{{ fmt_pct(holding.allocation) }}</td>
+                            {# data-holders carries the (account, quantity) pair(s) this button's
+                               order can route through - a single entry for an unmerged row, or
+                               the whole merge group once renderMergedView() overwrites this for
+                               a merged row. Add's account dropdown lists every active account
+                               (ALL_ACCOUNTS below) regardless, since buying doesn't require an
+                               existing position; Exit's is scoped to just these holders. #}
+                            <td class="actions-cell text-center">
+                                <div class="flex items-center justify-center gap-2">
+                                    <button type="button"
+                                            class="{{ ROW_ADD_BTN }}"
+                                            data-holders='[{"id": {{ holding.account_id }}, "name": {{ holding.account_name|tojson }}, "quantity": {{ holding.quantity or 0 }}}]'
+                                            data-symbol="{{ holding.symbol }}"
+                                            data-exchange="{{ holding.exchange }}"
+                                            data-action="BUY"
+                                            onclick="openOrderModal(this)">Add</button>
+                                    <button type="button"
+                                            class="{{ ROW_EXIT_BTN }}"
+                                            data-holders='[{"id": {{ holding.account_id }}, "name": {{ holding.account_name|tojson }}, "quantity": {{ holding.quantity or 0 }}}]'
+                                            data-symbol="{{ holding.symbol }}"
+                                            data-exchange="{{ holding.exchange }}"
+                                            data-action="SELL"
+                                            onclick="openOrderModal(this)">Exit</button>
+                                </div>
                             </td>
                         </tr>
                         {% endfor %}
                     </tbody>
+                    <tfoot>
+                        {# Matches Holdings.tsx's TableFooter exactly: the row itself carries
+                           no font-bold (bg-muted/50 only) - each value cell bolds itself
+                           individually, and the "Total:"/Allocation-placeholder cells stay
+                           text-muted-foreground, never bold. P&L/P&L%/Day% all show a "+"
+                           sign for positive values (formatCurrency/formatPercent's own
+                           manual sign concatenation in the .tsx source), which the footer
+                           here previously omitted on the mistaken assumption OpenAlgo's
+                           footer was unsigned. #}
+                        <tr class="bg-muted/50">
+                            {# font-normal needed even though OpenAlgo's own cell has no
+                               font-weight class at all - DaisyUI's .table :where(tfoot)
+                               forces font-weight:700 on every cell in this row by
+                               inheritance, and unlike footInvested/footCurrent (which
+                               already carry their own font-bold, correctly overriding
+                               it), this cell had nothing of its own to win that
+                               inheritance fight, so it rendered bold when OpenAlgo's
+                               real "Total:" label isn't. #}
+                            {# colspan=6 matches Holdings.tsx exactly (colSpan={6}), covering
+                               Symbol+Exchange+Quantity+Avg.Price+LTP+Product - not 3 columns
+                               plus three separate empty <td>s, which consumed the same total
+                               width but right-aligned "Total:" within just the first 3 cells,
+                               leaving it stranded under Quantity with visible empty space
+                               before Invested instead of hugging the boundary right next to
+                               it, the way a single wide colspan cell does. #}
+                            <td colspan="6" class="text-right font-normal text-muted-foreground">Total:</td>
+                            <td id="footInvested" class="font-mono text-right font-bold" data-pv="value">{{ fmt_currency(statistics.totalinvvalue) }}</td>
+                            <td id="footCurrent" class="font-mono text-right font-bold" data-pv="value">{{ fmt_currency(statistics.totalholdingvalue) }}</td>
+                            {# text-green-600/text-red-600 (literal), not text-success/text-error
+                               (DaisyUI tokens) - matches Holdings.tsx's real footer cells
+                               exactly, same fix already applied to the per-row P&L cells above
+                               but missed here when the footer was first ported. #}
+                            <td id="footPnl" class="font-mono text-right font-bold {{ 'text-green-600' if statistics.totalprofitandloss >= 0 else 'text-red-600' }}" data-pv="pnl">
+                                {{ signed_currency(statistics.totalprofitandloss) }}
+                            </td>
+                            <td id="footPnlPct" class="text-right font-bold {{ 'text-green-600' if statistics.totalpnlpercentage >= 0 else 'text-red-600' }}" data-pv="pnl">
+                                {{ signed_pct(statistics.totalpnlpercentage) }}
+                            </td>
+                            <td id="footDayPnlPct" class="text-right font-bold {{ 'text-green-600' if statistics.totaldaypnlpercentage is defined and statistics.totaldaypnlpercentage >= 0 else 'text-red-600' if statistics.totaldaypnlpercentage is defined else 'text-muted-foreground' }}">
+                                {{ signed_pct(statistics.totaldaypnlpercentage, undefined_text="-") }}
+                            </td>
+                            <td id="footAlloc" class="font-mono text-right font-bold text-muted-foreground"></td>
+                            <td></td>
+                        </tr>
+                    </tfoot>
                 </table>
+            </div>
+
+            <div id="holdingsNoMatch" class="hidden text-center py-12 text-muted-foreground">
+                No holdings match your filters. Try a different search or clear the filters.
             </div>
         </div>
     </div>
     {% endif %}
-    
+
     {% else %}
-    <!-- No Holdings -->
-    <div class="card bg-base-100 shadow-xl">
-        <div class="card-body text-center py-16">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-20 w-20 mx-auto mb-4 text-base-content/30" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-            </svg>
-            <h2 class="text-2xl font-bold mb-2">No Holdings Found</h2>
-            <p class="text-base-content/70 max-w-md mx-auto">
-                {% if accounts|length == 0 %}
-                You need to add a trading account first to view holdings.
-                {% else %}
-                You don't have any holdings in your trading accounts.
-                {% endif %}
-            </p>
+    <!-- No Holdings - matches OpenAlgo's real EmptyState component exactly
+         (components/ui/empty-state.tsx): flex column, h-12 icon at /50
+         opacity, text-lg font-medium title, text-sm description - not the
+         much larger ad-hoc block this used to be (h-20 icon, text-2xl
+         font-bold title, unsized description). -->
+    <div class="{{ card() }}">
+        <div class="{{ card_content() }}">
+            <div class="flex flex-col items-center justify-center py-12 text-center">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-12 w-12 text-muted-foreground/50 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+                </svg>
+                <h3 class="text-lg font-medium">No Holdings Found</h3>
+                <p class="text-sm text-muted-foreground mt-1">
+                    {% if accounts|length == 0 %}
+                    You need to add a trading account first to view holdings.
+                    {% else %}
+                    You don't have any holdings in your trading accounts.
+                    {% endif %}
+                </p>
             {% if accounts|length == 0 %}
-            <div class="mt-6">
-                <a href="{{ url_for('accounts.add') }}" class="btn btn-primary">
-                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <div class="mt-4">
+                <a href="{{ url_for('accounts.add') }}" class="{{ button('default') }}">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
                     </svg>
                     Add Account
                 </a>
             </div>
             {% endif %}
+            </div>
         </div>
     </div>
     {% endif %}
 </div>
 
+<!-- Filter & sort: a bottom sheet on phones, a dialog on desktop. -->
+<dialog id="holdingsFiltersModal" class="modal modal-bottom sm:modal-middle">
+    <div class="modal-box sheet-box max-w-md">
+        <div class="sheet-grab sm:hidden"></div>
+        <div class="flex items-center justify-between mb-1">
+            <h3 class="font-semibold text-lg leading-none">Filter &amp; sort</h3>
+            <button type="button" class="text-sm font-medium text-red-600" onclick="clearHoldingsFilters()">Clear all</button>
+        </div>
+
+        {% if accounts|length > 1 %}
+        <div class="sheet-sec md:hidden">
+            <div class="sheet-title">Accounts</div>
+            <div class="flex flex-wrap gap-2">
+                {% set all_on = not selected_account_ids or selected_account_ids|length == accounts|length %}
+                <a href="{{ url_for('trading.holdings') }}" class="btn btn-sm btn-outline rounded-full {{ 'filter-btn-active' if all_on }}">All</a>
+                {% for a in accounts %}
+                <a href="{{ url_for('trading.holdings', account=a.id) }}" class="btn btn-sm btn-outline rounded-full {{ 'filter-btn-active' if (not all_on and selected_account_ids|length == 1 and selected_account_ids[0] == a.id) }}">{{ a.account_name }}</a>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if not single_account and accounts|length > 1 %}
+        <div class="sheet-sec">
+            <label class="flex items-center justify-between cursor-pointer">
+                <span class="text-sm">Merge same stock across accounts</span>
+                <input type="checkbox" id="mergeToggle" class="toggle toggle-sm" onchange="toggleMergeView()">
+            </label>
+        </div>
+        {% endif %}
+
+        {% if strategy_names %}
+        <div class="sheet-sec">
+            <div class="sheet-title">Strategy</div>
+            <div id="strategyFilterBtns" class="flex flex-wrap gap-2">
+                {% for name in strategy_names %}
+                <button type="button" class="btn btn-sm btn-outline rounded-full" data-pv="account" onclick="toggleStrategyFilter('{{ name }}', this)">{{ name }}</button>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="sheet-sec">
+            <div class="sheet-title">Quantity</div>
+            <div class="flex flex-wrap gap-2">
+                <button type="button" id="filterBtnT1" onclick="toggleHoldingsFilter('hasT1')" class="btn btn-sm btn-outline rounded-full">Has T1</button>
+                <button type="button" id="filterBtnPledged" onclick="toggleHoldingsFilter('hasPledged')" class="btn btn-sm btn-outline rounded-full">Has pledged</button>
+            </div>
+        </div>
+
+        <div class="sheet-sec">
+            <div class="sheet-title">Sort by</div>
+            <div id="sortChips" class="flex flex-wrap gap-2">
+                <button type="button" data-sort="pnl" onclick="setHoldingsSort('pnl')" class="btn btn-sm btn-outline rounded-full">P&amp;L</button>
+                <button type="button" data-sort="pnlpercent" onclick="setHoldingsSort('pnlpercent')" class="btn btn-sm btn-outline rounded-full">P&amp;L %</button>
+                <button type="button" data-sort="daychangepercent" onclick="setHoldingsSort('daychangepercent')" class="btn btn-sm btn-outline rounded-full">Day %</button>
+                <button type="button" data-sort="allocation" onclick="setHoldingsSort('allocation')" class="btn btn-sm btn-outline rounded-full">Allocation</button>
+                <button type="button" data-sort="symbol" onclick="setHoldingsSort('symbol')" class="btn btn-sm btn-outline rounded-full">Name</button>
+            </div>
+        </div>
+
+        <div class="sheet-sec">
+            <div class="sheet-title">Allocation basis</div>
+            <div class="flex flex-wrap gap-2">
+                <button type="button" id="allocBtnCurrent" onclick="setAllocationBasis('current')" class="btn btn-sm rounded-full">Current value + cash</button>
+                <button type="button" id="allocBtnInvested" onclick="setAllocationBasis('invested')" class="btn btn-sm btn-outline rounded-full">Invested + cash</button>
+            </div>
+            <p id="allocationBasisHint" class="text-xs text-base-content/50 mt-2"></p>
+        </div>
+
+        <button type="button" id="holdingsSheetShow" class="btn w-full mt-5 bg-base-content text-base-100 hover:bg-base-content/90 border-0" onclick="holdingsFiltersModal.close()">Done</button>
+    </div>
+    <form method="dialog" class="modal-backdrop">
+        <button>close</button>
+    </form>
+</dialog>
+
+<!-- Order Dialog - reused for both Add and Exit; opened pre-filled from the
+     row's data-* attributes. CNC defaults since a holding is by definition
+     a delivery position, but stays editable for an intraday exit. -->
+<dialog id="orderModal" class="modal">
+    <div class="modal-box max-w-sm">
+        <h3 class="font-semibold text-lg leading-none mb-1">
+            Place Order - <span id="orderModalAction" class="font-mono"></span>
+            <span id="orderModalSymbol" class="text-muted-foreground font-normal text-sm"></span>
+        </h3>
+
+        <div class="space-y-4 py-2">
+            <div class="space-y-2">
+                <label class="text-xs">Action</label>
+                <div class="flex gap-2">
+                    <button type="button" id="orderModalBuyBtn" class="btn btn-sm flex-1" onclick="setOrderModalAction('BUY')">BUY</button>
+                    <button type="button" id="orderModalSellBtn" class="btn btn-sm flex-1" onclick="setOrderModalAction('SELL')">SELL</button>
+                </div>
+            </div>
+
+            <div class="space-y-2">
+                <label class="text-xs">Account</label>
+                <select id="orderModalAccount" class="select select-bordered select-sm w-full" onchange="onOrderModalAccountChange()"></select>
+            </div>
+
+            <div class="space-y-2">
+                <label class="text-xs">Quantity</label>
+                <input type="number" id="orderModalQty" class="input input-bordered input-sm w-full" min="1" step="1">
+            </div>
+
+            <div class="space-y-2" id="orderModalExchangeWrap">
+                <label class="text-xs">Exchange</label>
+                <select id="orderModalExchange" class="select select-bordered select-sm w-full">
+                    <option value="NSE">NSE</option>
+                    <option value="BSE">BSE</option>
+                </select>
+            </div>
+
+            <div class="grid grid-cols-2 gap-3">
+                <div class="space-y-2">
+                    <label class="text-xs">Price Type</label>
+                    <select id="orderModalPriceType" class="select select-bordered select-sm w-full" onchange="updateOrderModalPriceFields()">
+                        <option value="MARKET">Market</option>
+                        <option value="LIMIT">Limit</option>
+                        <option value="SL-M">SL-M</option>
+                        <option value="SL">SL-L</option>
+                    </select>
+                </div>
+                <div class="space-y-2">
+                    <label class="text-xs">Product</label>
+                    <select id="orderModalProduct" class="select select-bordered select-sm w-full">
+                        <option value="CNC">CNC</option>
+                        <option value="MIS">MIS</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="space-y-2 hidden" id="orderModalPriceWrap">
+                <label class="text-xs">Price</label>
+                <input type="number" id="orderModalPrice" class="input input-bordered input-sm w-full" min="0" step="0.05">
+            </div>
+
+            <div class="space-y-2 hidden" id="orderModalTriggerWrap">
+                <label class="text-xs">Trigger Price</label>
+                <input type="number" id="orderModalTrigger" class="input input-bordered input-sm w-full" min="0" step="0.05">
+            </div>
+
+            <p id="orderModalError" class="text-xs text-error hidden"></p>
+        </div>
+
+        <div class="modal-action">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="orderModal.close()">Cancel</button>
+            <button type="button" id="orderModalSubmitBtn" class="btn btn-sm" onclick="submitOrderModal()">Place Order</button>
+        </div>
+    </div>
+    <form method="dialog" class="modal-backdrop">
+        <button>close</button>
+    </form>
+</dialog>
+
+
 <script>
+const HOLDINGS_STORAGE_KEY = 'algomirror_holdings_prefs';
+
+// Indian digit grouping (22,33,362.89, not 2,233,362.89) - matches
+// OpenAlgo's own makeFormatCurrency(), and the server-rendered `inr` Jinja
+// filter these client-side recomputes need to stay visually identical to
+// on refresh/filter/merge. Top-level (not a recomputeSummaryStats() local)
+// since renderMergedView() needs it too.
+// The sign goes before the rupee sign: -₹3,752.57. signedINR/signedPct add "+" to gains.
+const formatINR = (value) => (value < 0 ? '-' : '') + '₹' + Math.abs(value).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const signedINR = (value) => (value > 0 ? '+' : '') + formatINR(value);
+const signedPct = (value) => (value > 0 ? '+' : value < 0 ? '-' : '') + Math.abs(value).toFixed(2) + '%';
+const formatQty = (value) => Math.round(value).toLocaleString('en-IN');
+const signClass = (el, value) => {
+    el.classList.toggle('text-green-600', value > 0);
+    el.classList.toggle('text-red-600', value < 0);
+    el.classList.toggle('text-muted-foreground', value === 0 || value === null);
+};
+// Each shown account's cash (OpenAlgo funds availablecash), the cash part of Allocation.
+const ACCOUNT_CASH = {{ account_cash|tojson }};
+const TOTAL_CASH = Object.values(ACCOUNT_CASH).reduce((a, b) => a + (parseFloat(b) || 0), 0);
+const SORT_LABELS = { pnl: 'P&L', pnlpercent: 'P&L %', daychangepercent: 'Day %', allocation: 'Allocation', symbol: 'Name' };
+
+// Every active account, for the order modal's Add dropdown (buying doesn't
+// require an existing position, so Add always offers the full list - Exit's
+// list instead comes from the triggering button's own data-holders, scoped
+// to accounts that actually hold this symbol). PRIMARY_ACCOUNT_ID drives the
+// default selection on a merged row per the user's own is_primary flag,
+// falling back to the group's first account if the primary doesn't hold
+// this particular symbol.
+const ALL_ACCOUNTS = [{% for a in accounts %}{ id: {{ a.id }}, name: {{ a.account_name|tojson }} }{{ ',' if not loop.last }}{% endfor %}];
+const PRIMARY_ACCOUNT_ID = {{ (current_user.get_primary_account().id if current_user.get_primary_account() else 'null') }};
+
+let holdingsFilters = { hasT1: false, hasPledged: false, strategy: [] };
+let mergeViewOn = false;
+let allocationBasis = 'current';
+let holdingsSort = { col: 'pnl', dir: 'desc' };
+
+function loadHoldingsPrefs() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(HOLDINGS_STORAGE_KEY) || '{}');
+        if (saved.filters) {
+            holdingsFilters.hasT1 = !!saved.filters.hasT1;
+            holdingsFilters.hasPledged = !!saved.filters.hasPledged;
+            // Drop saved strategy names that no longer exist, so a stale filter can
+            // never hide every row.
+            const known = new Set(Array.from(document.querySelectorAll('#strategyFilterBtns button')).map(b => b.dataset.strategy || b.textContent.trim()));
+            holdingsFilters.strategy = (saved.filters.strategy || [])
+                .filter(n => known.size === 0 || known.has(n));
+        }
+        if (saved.allocationBasis === 'current' || saved.allocationBasis === 'invested') {
+            allocationBasis = saved.allocationBasis;
+        }
+        mergeViewOn = !!saved.mergeViewOn;
+        if (saved.sort && SORT_LABELS[saved.sort.col]) holdingsSort = { col: saved.sort.col, dir: saved.sort.dir === 'asc' ? 'asc' : 'desc' };
+    } catch (e) { /* ignore malformed prefs */ }
+}
+
+function saveHoldingsPrefs() {
+    localStorage.setItem(HOLDINGS_STORAGE_KEY, JSON.stringify({ filters: holdingsFilters, allocationBasis, mergeViewOn, sort: holdingsSort }));
+}
+
+function toggleHoldingsFilter(key) {
+    holdingsFilters[key] = !holdingsFilters[key];
+    saveHoldingsPrefs();
+    syncFilterButtons();
+    applyHoldingsFilters();
+}
+
+function toggleStrategyFilter(name, btn) {
+    const idx = holdingsFilters.strategy.indexOf(name);
+    if (idx > -1) holdingsFilters.strategy.splice(idx, 1); else holdingsFilters.strategy.push(name);
+    saveHoldingsPrefs();
+    syncFilterButtons();
+    applyHoldingsFilters();
+}
+
+function setAllocationBasis(basis) {
+    allocationBasis = basis;
+    saveHoldingsPrefs();
+    syncFilterButtons();
+    recomputeAllocationColumn();
+}
+
+function syncFilterButtons() {
+    // filter-btn-active layers pink on top of the always-present
+    // btn-outline (utility beats DaisyUI's component-layer class
+    // regardless of source order) - matches OpenAlgo's real active-filter
+    // color exactly, unlike the theme's own btn-primary (black/white).
+    const t1Btn = document.getElementById('filterBtnT1');
+    const pledgedBtn = document.getElementById('filterBtnPledged');
+    t1Btn.classList.toggle('filter-btn-active', holdingsFilters.hasT1);
+    pledgedBtn.classList.toggle('filter-btn-active', holdingsFilters.hasPledged);
+
+    const curBtn = document.getElementById('allocBtnCurrent');
+    const invBtn = document.getElementById('allocBtnInvested');
+    curBtn.classList.toggle('filter-btn-active', allocationBasis === 'current');
+    curBtn.classList.toggle('btn-outline', allocationBasis !== 'current');
+    invBtn.classList.toggle('filter-btn-active', allocationBasis === 'invested');
+    invBtn.classList.toggle('btn-outline', allocationBasis !== 'invested');
+    document.getElementById('allocationBasisHint').textContent = (allocationBasis === 'current'
+        ? 'Market value today (qty × LTP)'
+        : 'Cost (qty × avg. price)') + ' over all holdings plus the accounts\' cash (' + formatINR(TOTAL_CASH) + ').';
+
+    document.querySelectorAll('#strategyFilterBtns button').forEach(btn => {
+        const active = holdingsFilters.strategy.includes(btn.textContent.trim());
+        btn.classList.toggle('filter-btn-active', active);
+    });
+
+    // The filter icon carries the number of active filters instead of a row of chips.
+    const n = (holdingsFilters.hasT1 ? 1 : 0) + (holdingsFilters.hasPledged ? 1 : 0) + (holdingsFilters.strategy.length ? 1 : 0);
+    const badge = document.getElementById('holdingsFiltersCount');
+    badge.textContent = n;
+    badge.classList.toggle('hidden', n === 0);
+
+    document.querySelectorAll('#sortChips [data-sort]').forEach(btn => {
+        btn.classList.toggle('filter-btn-active', btn.dataset.sort === holdingsSort.col);
+    });
+    const mergeToggle = document.getElementById('mergeToggle');
+    if (mergeToggle) mergeToggle.checked = mergeViewOn;
+    const ctx = document.getElementById('ctxMerge');
+    if (ctx) ctx.textContent = mergeViewOn ? ' · Merged' : ' · Per account';
+    const sortLabel = document.getElementById('holdingsSortLabel');
+    if (sortLabel) sortLabel.textContent = 'Sorted by ' + SORT_LABELS[holdingsSort.col] + (holdingsSort.col === 'symbol' ? (holdingsSort.dir === 'asc' ? ' A–Z' : ' Z–A') : (holdingsSort.dir === 'desc' ? ' ↓' : ' ↑'));
+}
+
+// Allocation is a share of the shown accounts' whole capital: every holding
+// (filters do not change it, so a stock's weight stays the same whichever rows
+// are on screen) plus every shown account's cash.
+function recomputeAllocationColumn() {
+    const key = allocationBasis === 'invested' ? 'invested' : 'current';
+    const tbody = document.getElementById('holdingsTbody');
+    if (!tbody) return;
+    const base = Array.from(tbody.querySelectorAll('tr:not(.merged-row)'))
+        .reduce((sum, row) => sum + (parseFloat(row.dataset[key]) || 0), 0);
+    const capital = base + TOTAL_CASH;
+    let shown = 0;
+    tbody.querySelectorAll('tr').forEach(row => {
+        const value = parseFloat(row.dataset[key]) || 0;
+        const pct = capital > 0 ? (value / capital) * 100 : 0;
+        row.dataset.allocation = pct;
+        if (!row.classList.contains('hidden')) shown += pct;
+        const cell = row.querySelector('.allocation-cell');
+        if (cell) cell.textContent = pct.toFixed(2) + '%';
+    });
+    const foot = document.getElementById('footAlloc');
+    if (foot) foot.textContent = shown.toFixed(2) + '%';
+    if (holdingsSort.col === 'allocation') sortHoldings('allocation', true);
+}
+
+// Recomputes the summary stat cards and table footer totals against
+// whatever's currently visible (post filter/merge) rather than leaving them
+// stuck at the unfiltered, all-holdings totals rendered at page load.
+function recomputeSummaryStats() {
+    const rows = Array.from(document.querySelectorAll('#holdingsTbody tr:not(.hidden)'));
+    let invested = 0, current = 0, pnl = 0, dayPnl = 0, dayPrevCloseValue = 0;
+    let hasDayData = false;
+    rows.forEach(row => {
+        invested += parseFloat(row.dataset.invested) || 0;
+        current += parseFloat(row.dataset.current) || 0;
+        pnl += parseFloat(row.dataset.pnl) || 0;
+        if (row.dataset.daypnl !== undefined && row.dataset.daypnl !== '') {
+            hasDayData = true;
+            dayPnl += parseFloat(row.dataset.daypnl) || 0;
+            dayPrevCloseValue += parseFloat(row.dataset.dayprevcloseval) || 0;
+        }
+    });
+    const pnlPct = invested !== 0 ? (pnl / invested * 100) : 0;
+
+    const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+    // Every element showing one figure (phone card and desktop card) carries data-stat.
+    const setStat = (name, text, value) => document.querySelectorAll(`[data-stat="${name}"]`).forEach(el => {
+        el.textContent = text;
+        if (el.hasAttribute('data-sign')) signClass(el, value);
+    });
+    const setTrendIcon = (baseId, value) => {
+        const up = document.getElementById(baseId + 'IconUp');
+        const down = document.getElementById(baseId + 'IconDown');
+        if (up) up.classList.toggle('hidden', value < 0);
+        if (down) down.classList.toggle('hidden', value >= 0);
+    };
+    const setSign = (id, value) => {
+        const el = document.getElementById(id);
+        if (el) { el.classList.toggle('text-green-600', value >= 0); el.classList.toggle('text-red-600', value < 0); }
+    };
+    const setSignBadge = (id, value) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const positive = value >= 0;
+        el.classList.toggle('bg-green-500/10', positive);
+        el.classList.toggle('text-green-600', positive);
+        el.classList.toggle('border-green-500/30', positive);
+        el.classList.toggle('bg-red-500/10', !positive);
+        el.classList.toggle('text-red-600', !positive);
+        el.classList.toggle('border-red-500/30', !positive);
+    };
+
+    setStat('invested', formatINR(invested));
+    setStat('current', formatINR(current));
+    setText('footInvested', formatINR(invested));
+    setText('footCurrent', formatINR(current));
+    setStat('totalpnl', signedINR(pnl), pnl);
+    setStat('totalpct', '(' + signedPct(pnlPct) + ')', pnlPct);
+    setText('footPnl', signedINR(pnl));
+    setSign('statTotalPnl', pnl);
+    setSign('footPnl', pnl);
+    setTrendIcon('statTotalPnl', pnl);
+    setText('statTotalPnlPct', signedPct(pnlPct));
+    setText('footPnlPct', signedPct(pnlPct));
+    setSignBadge('statTotalPnlPct', pnlPct);
+    setSign('footPnlPct', pnlPct);
+
+    document.querySelectorAll('[data-stat-day]').forEach(el => el.classList.toggle('hidden', !hasDayData));
+    if (hasDayData) {
+        const dayPct = dayPrevCloseValue !== 0 ? (dayPnl / dayPrevCloseValue * 100) : 0;
+        setStat('daypnl', signedINR(dayPnl), dayPnl);
+        setStat('daypct', '(' + signedPct(dayPct) + ')', dayPct);
+        setSign('statDayPnl', dayPnl);
+        setTrendIcon('statDayPnl', dayPnl);
+        setText('statDayPnlPct', signedPct(dayPct));
+        setSignBadge('statDayPnlPct', dayPct);
+        setText('footDayPnlPct', signedPct(dayPct));
+        setSign('footDayPnlPct', dayPct);
+    }
+}
+
+// Rows without a latest close (data-stale): an amber triangle next to Day's P&L,
+// with the reason on tap (phones) or hover (desktop). Counted by stock when the
+// accounts are merged, by row when they are not (a stock held in three accounts
+// is three rows then).
+function updateStaleWarning() {
+    const rows = Array.from(document.querySelectorAll('#holdingsTbody tr:not(.hidden):not(.merged-row)'))
+        .concat(Array.from(document.querySelectorAll('#holdingsTbody tr.merge-hidden')))
+        .filter(row => row.dataset.stale === '1');
+    const visibleSymbols = new Set(Array.from(document.querySelectorAll('#holdingsTbody tr:not(.hidden)')).map(r => r.dataset.symbol));
+    const stale = rows.filter(r => visibleSymbols.has(r.dataset.symbol));
+    const bySymbol = {};
+    stale.forEach(r => { (bySymbol[r.dataset.symbolDisplay] = bySymbol[r.dataset.symbolDisplay] || []).push(r); });
+    const names = Object.keys(bySymbol).sort();
+    let text = '';
+    if (names.length) {
+        const list = names.map(n => {
+            const rows = bySymbol[n];
+            const asof = rows[0].dataset.asof || '';
+            const when = /^\d{4}-\d{2}-\d{2}$/.test(asof)
+                ? ' (last close ' + new Date(asof + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) + ')' : '';
+            return n + ((!mergeViewOn && rows.length > 1) ? `, ${rows.length} accounts` : '') + when;
+        }).join('; ');
+        const count = mergeViewOn ? names.length : stale.length;
+        const noun = mergeViewOn ? (count === 1 ? 'stock is' : 'stocks are') : (count === 1 ? 'row is' : 'rows are');
+        const left = stale.some(r => !r.dataset.daypnl);
+        text = `${count} ${noun} priced from older data: ${list}.` + (left
+            ? ` Left out of Day's P&L until the latest close is in; the LTP shown is the last known price.`
+            : ` The LTP shown may be behind.`);
+    }
+    document.querySelectorAll('[data-stale-wrap]').forEach(wrap => {
+        wrap.classList.toggle('hidden', !names.length);
+        if (!names.length) wrap.classList.remove('open');
+        wrap.querySelector('[data-stale-text]').textContent = text;
+    });
+}
+
+function toggleStalePop(event) {
+    event.stopPropagation();
+    const wrap = event.currentTarget.closest('[data-stale-wrap]');
+    const open = !wrap.classList.contains('open');
+    document.querySelectorAll('[data-stale-wrap].open').forEach(w => w.classList.remove('open'));
+    wrap.classList.toggle('open', open);
+}
+document.addEventListener('click', () => document.querySelectorAll('[data-stale-wrap].open').forEach(w => w.classList.remove('open')));
+
+// Phones: the search icon opens a full-width search with Cancel.
+function openHoldingsSearch() {
+    document.getElementById('holdingsToolbar').classList.add('searching');
+    document.getElementById('holdingsSearch').focus();
+}
+function closeHoldingsSearch() {
+    document.getElementById('holdingsToolbar').classList.remove('searching');
+    clearHoldingsSearch();
+}
+
+function setHoldingsSort(col) {
+    holdingsSort = { col, dir: col === 'symbol' ? 'asc' : 'desc' };
+    saveHoldingsPrefs();
+    sortHoldings(col, true);
+    syncFilterButtons();
+}
+
+function currentSearchQuery() {
+    return document.getElementById('holdingsSearch').value.trim().toLowerCase();
+}
+
+function clearHoldingsSearch() {
+    document.getElementById('holdingsSearch').value = '';
+    applyHoldingsFilters();
+}
+
+function clearHoldingsFilters() {
+    holdingsFilters = { hasT1: false, hasPledged: false, strategy: [] };
+    document.getElementById('holdingsSearch').value = '';
+    saveHoldingsPrefs();
+    syncFilterButtons();
+    applyHoldingsFilters();
+}
+
+function applyHoldingsFilters() {
+    // Strip any merged-view rows left over from before this filter change -
+    // otherwise they'd be counted alongside real rows in the pass below,
+    // then only get cleaned up after renderMergedView() runs at the end.
+    if (mergeViewOn) clearMergedView();
+
+    const query = currentSearchQuery();
+    document.getElementById('holdingsSearchClear').classList.toggle('hidden', query === '');
+
+    const rows = document.querySelectorAll('#holdingsTbody tr');
+    rows.forEach(row => {
+        let show = true;
+        if (query && !row.dataset.symbol.includes(query)) show = false;
+        if (holdingsFilters.hasT1 || holdingsFilters.hasPledged) {
+            const matchesT1 = holdingsFilters.hasT1 && row.dataset.hasT1 === '1';
+            const matchesPledged = holdingsFilters.hasPledged && row.dataset.hasPledged === '1';
+            if (!matchesT1 && !matchesPledged) show = false;
+        }
+        if (holdingsFilters.strategy.length && !holdingsFilters.strategy.includes(row.dataset.strategy)) show = false;
+        row.classList.toggle('hidden', !show);
+    });
+    const hasActive = holdingsFilters.hasT1 || holdingsFilters.hasPledged || holdingsFilters.strategy.length > 0 || query !== '';
+
+    if (mergeViewOn) renderMergedView();
+
+    // Count is read from the table AFTER merge runs, not from the pre-merge
+    // `rows` above - toggling Merge Accounts used to leave the "N stocks"
+    // number showing the raw per-account row count even though the table
+    // itself had just collapsed same-symbol rows together. A row hidden for
+    // merging carries `merge-hidden` (added fresh by renderMergedView() on
+    // this same call, since clearMergedView() strips it at the top) - excl-
+    // uding just that class (not plain `hidden`, which also covers filtered-
+    // out rows) gives the correct post-merge denominator; `:not(.hidden)`
+    // gives the correct post-merge, post-filter numerator.
+    const countEl = document.getElementById('holdingsCount');
+    const visible = document.querySelectorAll('#holdingsTbody tr:not(.hidden)').length;
+    const total = document.querySelectorAll('#holdingsTbody tr:not(.merge-hidden)').length;
+    countEl.textContent = hasActive
+        ? `${visible} of ${total} stock${total === 1 ? '' : 's'}`
+        : `${total} stock${total === 1 ? '' : 's'}`;
+    document.getElementById('holdingsNoMatch').classList.toggle('hidden', visible !== 0 || total === 0);
+
+    recomputeSummaryStats();
+    recomputeAllocationColumn();
+    updateStaleWarning();
+    if (holdingsSort.col) sortHoldings(holdingsSort.col, true);
+    const showBtn = document.getElementById('holdingsSheetShow');
+    if (showBtn) showBtn.textContent = `Show ${visible} stock${visible === 1 ? '' : 's'}`;
+}
+
+function sortHoldings(col, silent) {
+    if (!silent) {
+        holdingsSort.dir = (holdingsSort.col === col && holdingsSort.dir === 'asc') ? 'desc' : 'asc';
+        holdingsSort.col = col;
+        saveHoldingsPrefs();
+        syncFilterButtons();
+    }
+    const tbody = document.getElementById('holdingsTbody');
+    // recomputeAllocationColumn() calls this (col='allocation', silent) from
+    // applyHoldingsFilters()'s unconditional path - #holdingsTbody doesn't
+    // exist at all when there are zero holdings (the table is server-side
+    // conditional on holdings_data), which otherwise threw here.
+    if (!tbody) return;
+    const rows = Array.from(tbody.querySelectorAll('tr'));
+    const dir = holdingsSort.dir === 'asc' ? 1 : -1;
+
+    rows.sort((a, b) => {
+        if (col === 'symbol') {
+            return dir * a.dataset.symbol.localeCompare(b.dataset.symbol);
+        }
+        const aVal = parseFloat(a.dataset[col]) || 0;
+        const bVal = parseFloat(b.dataset[col]) || 0;
+        return dir * (aVal - bVal);
+    });
+    rows.forEach(row => tbody.appendChild(row));
+
+    // Reset every header to its default static hint icon, then swap the
+    // actively-sorted column's to a directional one - matches Holdings.tsx's
+    // SortableHeader shape (icon lives in the header, not a text glyph).
+    document.querySelectorAll('.sort-icon-default').forEach(el => el.classList.remove('hidden'));
+    document.querySelectorAll('.sort-icon-up, .sort-icon-down').forEach(el => el.classList.add('hidden'));
+    document.querySelector(`.sort-icon-default[data-col="${col}"]`)?.classList.add('hidden');
+    document.querySelector(`.sort-icon-${holdingsSort.dir === 'asc' ? 'up' : 'down'}[data-col="${col}"]`)?.classList.remove('hidden');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    loadHoldingsPrefs();
+    syncFilterButtons();
+    syncMergeButton();
+    applyHoldingsFilters();
+});
+
 function exportToCSV(type) {
     // Get the table
     const table = document.querySelector('table');
@@ -177,9 +937,9 @@ function exportToCSV(type) {
         return;
     }
 
-    // Convert table to CSV
+    // Convert table to CSV (skip rows hidden by filters)
     let csv = [];
-    const rows = table.querySelectorAll('tr');
+    const rows = table.querySelectorAll('tr:not(.hidden)');
 
     for (let i = 0; i < rows.length; i++) {
         const row = [];
@@ -187,7 +947,7 @@ function exportToCSV(type) {
 
         for (let j = 0; j < cols.length; j++) {
             // Get text content and clean it
-            let data = cols[j].innerText.replace(/(\r\n|\n|\r)/gm, '').trim();
+            let data = cols[j].innerText.replace(/(\r\n|\n|\r)/gm, ' ').trim();
             // Remove rupee symbol
             data = data.replace(/₹/g, '');
             // Escape quotes
@@ -216,6 +976,330 @@ function exportToCSV(type) {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+}
+
+// Which (account, quantity) pairs the currently-open order can route
+// through - a single entry for an unmerged row, the whole merge group for
+// a merged one. Populated fresh every time the modal opens; re-read (not
+// re-fetched) whenever the Action toggle flips, since Add/Exit need
+// different account lists from the same underlying data.
+let orderModalHolders = [];
+
+// Opens the shared order dialog for one row's Add/Exit button (data-holders
+// carries the account(s) this order can route through - a single entry for
+// an unmerged row, the whole merge group for a merged one, see
+// renderMergedView()).
+function openOrderModal(btn) {
+    orderModalHolders = JSON.parse(btn.dataset.holders || '[]');
+    document.getElementById('orderModalSymbol').textContent = btn.dataset.symbol;
+    document.getElementById('orderModalExchange').value = btn.dataset.exchange;
+    // Non-NSE/BSE holdings (rare, but possible via a broker's own listing)
+    // stay locked to their real exchange rather than offering a switch that
+    // would route the order somewhere it was never held.
+    const isEquityExchange = btn.dataset.exchange === 'NSE' || btn.dataset.exchange === 'BSE';
+    document.getElementById('orderModalExchangeWrap').classList.toggle('hidden', !isEquityExchange);
+    document.getElementById('orderModalPriceType').value = 'MARKET';
+    document.getElementById('orderModalProduct').value = 'CNC';
+    document.getElementById('orderModalError').classList.add('hidden');
+    updateOrderModalPriceFields();
+    setOrderModalAction(btn.dataset.action);
+    orderModal.showModal();
+}
+
+function setOrderModalAction(action) {
+    const buyBtn = document.getElementById('orderModalBuyBtn');
+    const sellBtn = document.getElementById('orderModalSellBtn');
+    const actionLabel = document.getElementById('orderModalAction');
+    const submitBtn = document.getElementById('orderModalSubmitBtn');
+    buyBtn.dataset.selected = action === 'BUY' ? '1' : '0';
+    sellBtn.dataset.selected = action === 'SELL' ? '1' : '0';
+    buyBtn.className = 'btn btn-sm flex-1 ' + (action === 'BUY' ? 'bg-green-600 hover:bg-green-700 border-green-600 text-white' : 'btn-outline');
+    sellBtn.className = 'btn btn-sm flex-1 ' + (action === 'SELL' ? 'bg-red-600 hover:bg-red-700 border-red-600 text-white' : 'btn-outline');
+    actionLabel.textContent = action;
+    actionLabel.className = 'font-mono ' + (action === 'BUY' ? 'text-success' : 'text-error');
+    submitBtn.textContent = 'Place ' + action + ' Order';
+    submitBtn.className = 'btn btn-sm ' + (action === 'BUY' ? 'bg-green-600 hover:bg-green-700 border-green-600 text-white' : 'bg-red-600 hover:bg-red-700 border-red-600 text-white');
+    populateOrderModalAccounts(action);
+}
+
+// Add always offers every active account (buying doesn't require an
+// existing position); Exit is scoped to orderModalHolders - just this
+// account for an unmerged row, or every account in the group for a merged
+// one, so you can never submit a sell through an account that doesn't
+// actually hold the position. Tries to keep the same account selected
+// across a BUY<->SELL toggle inside the already-open modal if it's still a
+// valid choice in the new list, rather than always resetting to the
+// default.
+function populateOrderModalAccounts(action) {
+    const select = document.getElementById('orderModalAccount');
+    const previousValue = select.value;
+    const options = action === 'BUY' ? ALL_ACCOUNTS : orderModalHolders;
+    select.innerHTML = options.map(a => `<option value="${a.id}">${a.name}</option>`).join('');
+
+    const stillValid = options.find(a => String(a.id) === previousValue);
+    let defaultId;
+    if (stillValid) {
+        defaultId = stillValid.id;
+    } else {
+        // Merged row: the user's primary account if it's one of the
+        // holders, else whichever holder came first. Unmerged row: holders
+        // has exactly one entry, so this always resolves to it.
+        const primary = orderModalHolders.find(h => h.id === PRIMARY_ACCOUNT_ID);
+        const fallback = orderModalHolders[0] || options[0];
+        defaultId = primary ? primary.id : (fallback ? fallback.id : null);
+    }
+    select.value = defaultId;
+    syncOrderModalQuantityFromAccount(action);
+}
+
+function onOrderModalAccountChange() {
+    const action = document.getElementById('orderModalBuyBtn').dataset.selected === '1' ? 'BUY' : 'SELL';
+    syncOrderModalQuantityFromAccount(action);
+}
+
+// Add's quantity is deliberately left for the user to type - there's no
+// natural default for "how many more to buy" the way there is for Exit
+// (that account's actual holding). Exit's quantity re-syncs every time the
+// Account dropdown changes, so switching from account A (30) to account B (37)
+// mid-flow can't leave a stale, wrong-for-this-account number behind.
+function syncOrderModalQuantityFromAccount(action) {
+    const qtyInput = document.getElementById('orderModalQty');
+    if (action === 'BUY') {
+        qtyInput.value = '';
+        return;
+    }
+    const selectedId = document.getElementById('orderModalAccount').value;
+    const holder = orderModalHolders.find(h => String(h.id) === String(selectedId));
+    qtyInput.value = holder ? holder.quantity : '';
+}
+
+function updateOrderModalPriceFields() {
+    const priceType = document.getElementById('orderModalPriceType').value;
+    const needsPrice = priceType === 'LIMIT' || priceType === 'SL';
+    const needsTrigger = priceType === 'SL-M' || priceType === 'SL';
+    document.getElementById('orderModalPriceWrap').classList.toggle('hidden', !needsPrice);
+    document.getElementById('orderModalTriggerWrap').classList.toggle('hidden', !needsTrigger);
+}
+
+async function submitOrderModal() {
+    const errorEl = document.getElementById('orderModalError');
+    errorEl.classList.add('hidden');
+
+    const action = document.getElementById('orderModalBuyBtn').dataset.selected === '1' ? 'BUY' : 'SELL';
+    const accountId = document.getElementById('orderModalAccount').value;
+    const symbol = document.getElementById('orderModalSymbol').textContent;
+    const exchange = document.getElementById('orderModalExchange').value;
+    const quantity = document.getElementById('orderModalQty').value;
+    const priceType = document.getElementById('orderModalPriceType').value;
+    const product = document.getElementById('orderModalProduct').value;
+    const price = document.getElementById('orderModalPrice').value;
+    const triggerPrice = document.getElementById('orderModalTrigger').value;
+
+    const submitBtn = document.getElementById('orderModalSubmitBtn');
+    submitBtn.disabled = true;
+    try {
+        const resp = await fetchWithCSRF("{{ url_for('trading.place_holding_order') }}", {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                account_id: accountId,
+                symbol: symbol,
+                exchange: exchange,
+                action: action,
+                quantity: quantity,
+                price_type: priceType,
+                product: product,
+                price: price || null,
+                trigger_price: triggerPrice || null,
+            })
+        });
+        const data = await resp.json();
+        if (data.status !== 'success') {
+            errorEl.textContent = data.message || 'Failed to place order';
+            errorEl.classList.remove('hidden');
+            return;
+        }
+        orderModal.close();
+        location.reload();
+    } catch (e) {
+        errorEl.textContent = 'Failed to place order';
+        errorEl.classList.remove('hidden');
+    } finally {
+        submitBtn.disabled = false;
+    }
+}
+
+// Shared by toggleMergeView() and the initial page-load restore (see
+// DOMContentLoaded below) - the button's visual state has to match
+// mergeViewOn whichever path set it, not just a user click.
+function syncMergeButton() {
+    const btn = document.getElementById('mergeAccountsBtn');
+    if (btn) {
+        btn.classList.toggle('oa-toggle-active', mergeViewOn);
+        btn.classList.toggle('oa-toggle-inactive', !mergeViewOn);
+    }
+}
+
+function toggleMergeView() {
+    mergeViewOn = !mergeViewOn;
+    syncMergeButton();
+    syncFilterButtons();
+    saveHoldingsPrefs();
+    // Route through applyHoldingsFilters() either way (not renderMergedView()
+    // directly) so the summary stats/allocation/footer recompute runs
+    // consistently regardless of whether merge was just turned on or off.
+    if (!mergeViewOn) clearMergedView();
+    applyHoldingsFilters();
+}
+
+function clearMergedView() {
+    document.querySelectorAll('#holdingsTbody tr.merged-row').forEach(row => row.remove());
+    document.querySelectorAll('#holdingsTbody tr.merge-hidden').forEach(row => {
+        row.classList.remove('merge-hidden', 'hidden');
+    });
+}
+
+// Client-side only - combines rows for the same symbol across accounts into
+// one synthetic row (summed qty, quantity-weighted avg price, summed P&L),
+// listing the combined accounts in the Account cell instead of hiding the
+// column. Nothing is persisted; toggling off just restores the original rows.
+function renderMergedView() {
+    clearMergedView();
+    const tbody = document.getElementById('holdingsTbody');
+    if (!tbody) return; // no holdings at all - see sortHoldings()'s note
+    const visibleRows = Array.from(tbody.querySelectorAll('tr:not(.hidden):not(.merged-row)'));
+
+    const groups = {};
+    visibleRows.forEach(row => {
+        (groups[row.dataset.symbol] = groups[row.dataset.symbol] || []).push(row);
+    });
+
+    Object.values(groups).forEach(group => {
+        if (group.length < 2) return;
+
+        let qty = 0, weightedAvgNum = 0, invested = 0, current = 0, pnl = 0;
+        let freeQty = 0, t1Qty = 0, pledgedQty = 0;
+        let dayPnl = 0, dayPrevCloseVal = 0, hasDayData = false, dayChangePercent = null;
+        // One entry per account in this group, each with that account's OWN
+        // free quantity (not the merged total) - feeds the order modal's
+        // Exit account list and the qty-autosync when switching between
+        // them, so selling "all 67" through one account that only holds 30
+        // isn't possible to accidentally submit.
+        const holders = [];
+        group.forEach(row => {
+            const q = parseFloat(row.dataset.qty) || 0;
+            qty += q;
+            weightedAvgNum += q * (parseFloat(row.dataset.avgprice) || 0);
+            invested += parseFloat(row.dataset.invested) || 0;
+            current += parseFloat(row.dataset.current) || 0;
+            pnl += parseFloat(row.dataset.pnl) || 0;
+            freeQty += parseFloat(row.dataset.freeqty) || 0;
+            t1Qty += parseFloat(row.dataset.t1qty) || 0;
+            pledgedQty += parseFloat(row.dataset.pledgedqty) || 0;
+            if (row.dataset.daypnl !== undefined && row.dataset.daypnl !== '') {
+                hasDayData = true;
+                dayPnl += parseFloat(row.dataset.daypnl) || 0;
+                dayPrevCloseVal += parseFloat(row.dataset.dayprevcloseval) || 0;
+                // Day Chg% (ltp vs. prev close) is a market-level figure, not
+                // account-specific - every account holding this symbol should
+                // report (almost) the same value, so any one of them is a
+                // valid representative rather than something to blank out.
+                if (dayChangePercent === null) dayChangePercent = parseFloat(row.dataset.daychangepercent) || 0;
+            }
+            if (row.dataset.accountId) {
+                holders.push({
+                    id: parseInt(row.dataset.accountId, 10),
+                    name: row.dataset.accountName || '',
+                    quantity: parseFloat(row.dataset.freeqty) || 0,
+                });
+            }
+            row.classList.add('hidden', 'merge-hidden');
+        });
+        const avgPrice = qty !== 0 ? weightedAvgNum / qty : 0;
+        const pnlPercent = invested !== 0 ? (pnl / invested * 100) : 0;
+
+        const merged = group[0].cloneNode(true);
+        merged.classList.remove('hidden', 'merge-hidden');
+        merged.classList.add('merged-row');
+        merged.dataset.qty = qty;
+        merged.dataset.avgprice = avgPrice;
+        merged.dataset.invested = invested;
+        merged.dataset.current = current;
+        merged.dataset.pnl = pnl;
+        merged.dataset.pnlpercent = pnlPercent;
+        if (hasDayData) {
+            merged.dataset.daypnl = dayPnl;
+            merged.dataset.dayprevcloseval = dayPrevCloseVal;
+            merged.dataset.daychangepercent = dayChangePercent;
+        } else {
+            delete merged.dataset.daypnl;
+            delete merged.dataset.dayprevcloseval;
+            merged.dataset.daychangepercent = 0;
+        }
+
+        // Add/Exit now works on a merged row too, via the order modal's
+        // Account dropdown - overwrite the cloned buttons' data-holders
+        // (which right now still just holds group[0]'s single account,
+        // copied along with everything else by cloneNode) with the whole
+        // group, so Exit's account list covers every account actually
+        // holding this symbol, not only the first one.
+        const holdersJson = JSON.stringify(holders);
+        merged.querySelectorAll('.actions-cell button[data-holders]').forEach(btn => {
+            btn.dataset.holders = holdersJson;
+        });
+
+        // Free/T1/pledged quantities each sum independently rather than
+        // collapsing into one blended number - a stock pledged 100 on one
+        // account and 62 on another should show "P: 162", not silently fold
+        // into the plain settled-quantity figure.
+        const qtyBadges = merged.querySelector('.qty-badges');
+        if (qtyBadges) {
+            let html = '';
+            if (t1Qty > 0) html += `<span class="badge badge-sm bg-pink-500/10 text-pink-600 border border-pink-500/30 font-normal">T1: ${t1Qty}</span>`;
+            if (pledgedQty > 0) html += `<span class="badge badge-sm bg-pink-500/10 text-pink-600 border border-pink-500/30 font-normal">P: ${pledgedQty}</span>`;
+            qtyBadges.innerHTML = html;
+        }
+        const qtyValue = merged.querySelector('.qty-value');
+        if (qtyValue) qtyValue.textContent = formatQty(freeQty);
+        merged.dataset.stale = group.some(r => r.dataset.stale === '1') ? '1' : '0';
+
+        const avgCell = merged.querySelector('.avgprice-cell');
+        if (avgCell) avgCell.textContent = formatINR(avgPrice);
+        const investedCell = merged.querySelector('.invested-cell');
+        if (investedCell) investedCell.textContent = formatINR(invested);
+        const currentCell = merged.querySelector('.current-cell');
+        if (currentCell) currentCell.textContent = formatINR(current);
+        const pnlCell = merged.querySelector('.pnl-cell');
+        if (pnlCell) {
+            const pnlText = pnlCell.querySelector('.pnl-text');
+            if (pnlText) pnlText.textContent = signedINR(pnl);
+            const pnlPct = pnlCell.querySelector('.m-pct');
+            if (pnlPct) pnlPct.textContent = '(' + signedPct(pnlPercent) + ')';
+            const pnlUp = pnlCell.querySelector('.pnl-icon-up');
+            const pnlDown = pnlCell.querySelector('.pnl-icon-down');
+            if (pnlUp) pnlUp.classList.toggle('hidden', pnl < 0);
+            if (pnlDown) pnlDown.classList.toggle('hidden', pnl >= 0);
+            pnlCell.classList.toggle('text-green-600', pnl >= 0);
+            pnlCell.classList.toggle('text-red-600', pnl < 0);
+        }
+        const pnlPercentCell = merged.querySelector('.pnlpercent-cell');
+        if (pnlPercentCell) {
+            pnlPercentCell.textContent = signedPct(pnlPercent);
+            pnlPercentCell.classList.toggle('text-green-600', pnlPercent >= 0);
+            pnlPercentCell.classList.toggle('text-red-600', pnlPercent < 0);
+        }
+        // LTP is left as-is (group[0]'s value) - same symbol quotes the same live price on every account.
+        const daychgCell = merged.querySelector('.daychg-cell');
+        const ltpPct = merged.querySelector('.ltp-cell .m-pct');
+        [daychgCell, ltpPct].forEach(el => {
+            if (!el) return;
+            const text = hasDayData ? signedPct(dayChangePercent) : '–';
+            el.textContent = el === ltpPct ? '(' + text + ')' : text;
+            signClass(el, hasDayData ? dayChangePercent : null);
+        });
+
+        group[group.length - 1].after(merged);
+    });
 }
 </script>
 {% endblock %}

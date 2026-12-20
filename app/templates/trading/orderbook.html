@@ -1,88 +1,102 @@
 {% extends "layout.html" %}
 {% from 'macros/account_badge.html' import account_badge, account_dot, get_account_badge_color %}
+{% from 'macros/account_filter.html' import account_filter %}
+{% from 'macros/ui.html' import button, badge, card, card_header, card_title, card_description, card_content %}
+{% from 'macros/icons.html' import check_circle, x_circle, clock %}
 
-{% block title %}Order Book - AlgoMirror{% endblock %}
+{% block title %}Order Book - SkyShieldEdge{% endblock %}
 
 {% block page_title %}Order Book{% endblock %}
 
 {% block content %}
+{% set single_account = selected_account_ids|length == 1 %}
+{# Explicit full string, NOT badge('default', 'bg-green-500 ...') - two utility
+   classes for the same property (bg-oaprimary from the macro's own variant,
+   bg-green-500 from an "override") have no winner based on class-attribute
+   order, only on which compiles later in the stylesheet, which happens to be
+   oaprimary - silently rendering BUY as black/white instead of green. Verified
+   via direct compiled-CSS byte order, not assumed. #}
+{% set BUY_BADGE = 'inline-flex items-center justify-center rounded-full border border-transparent px-2 py-0.5 text-xs font-medium w-fit whitespace-nowrap shrink-0 gap-1 overflow-hidden bg-green-500 text-white' %}
 <div class="space-y-6">
     <!-- Header -->
-    <div class="flex justify-between items-center">
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-            <h1 class="text-3xl font-bold">Order Book</h1>
-            <p class="text-base-content/70 mt-1">
-                {{ "Showing orders for selected account" if single_account else "Showing orders across all accounts" }}
+            <h1 class="text-3xl font-bold tracking-tight">Orderbook</h1>
+            <p class="text-muted-foreground">
+                {% if not selected_account_ids or selected_account_ids|length == accounts|length %}
+                Showing orders across all accounts
+                {% elif single_account %}
+                Showing orders for selected account
+                {% else %}
+                Showing orders for {{ selected_account_ids|length }} selected accounts
+                {% endif %}
             </p>
         </div>
-        
-        <div class="flex gap-2 items-center">
-            <!-- Account Filter Dropdown -->
-            {% if accounts|length > 1 %}
-            <select class="select select-bordered select-sm h-9 min-w-[180px]" onchange="window.location.href = this.value">
-                <option value="{{ url_for('trading.orderbook') }}" {{ 'selected' if not single_account else '' }}>All Accounts</option>
-                {% for account in accounts %}
-                <option value="{{ url_for('trading.orderbook', account=account.id) }}" {{ 'selected' if single_account and selected_account_id == account.id else '' }}>
-                    {{ account.account_name }}
-                </option>
-                {% endfor %}
-            </select>
-            {% endif %}
 
-            <button onclick="location.reload()" class="btn btn-primary btn-sm h-9">
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <div class="flex items-center gap-2 flex-wrap">
+            <!-- Account Filter -->
+            {{ account_filter(accounts, selected_account_ids, 'trading.orderbook') }}
+
+            <button onclick="location.reload()" class="{{ button('outline', 'sm') }}">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                 </svg>
                 Refresh
             </button>
 
-            <button onclick="exportToCSV('orderbook')" class="btn btn-success btn-sm h-9">
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <button onclick="exportToCSV('orderbook')" class="{{ button('outline', 'sm') }}">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                 </svg>
-                Export CSV
+                Export
             </button>
         </div>
     </div>
 
     {% if statistics %}
     <!-- Statistics -->
-    <div class="stats shadow w-full">
-        <div class="stat">
-            <div class="stat-title">Buy Orders</div>
-            <div class="stat-value text-success">{{ statistics.total_buy_orders }}</div>
+    <div class="grid gap-4 md:grid-cols-5 stat-grid">
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Buy Orders</div>
+                <div class="{{ card_title() }} text-2xl text-green-600">{{ statistics.total_buy_orders }}</div>
+            </div>
         </div>
-        
-        <div class="stat">
-            <div class="stat-title">Sell Orders</div>
-            <div class="stat-value text-error">{{ statistics.total_sell_orders }}</div>
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Sell Orders</div>
+                <div class="{{ card_title() }} text-2xl text-red-600">{{ statistics.total_sell_orders }}</div>
+            </div>
         </div>
-        
-        <div class="stat">
-            <div class="stat-title">Completed</div>
-            <div class="stat-value text-primary">{{ statistics.total_completed_orders }}</div>
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Completed</div>
+                <div class="{{ card_title() }} text-2xl">{{ statistics.total_completed_orders }}</div>
+            </div>
         </div>
-        
-        <div class="stat">
-            <div class="stat-title">Open</div>
-            <div class="stat-value text-warning">{{ statistics.total_open_orders }}</div>
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Open</div>
+                <div class="{{ card_title() }} text-2xl text-blue-600">{{ statistics.total_open_orders }}</div>
+            </div>
         </div>
-        
-        <div class="stat">
-            <div class="stat-title">Cancelled</div>
-            <div class="stat-value text-base-content/50">{{ statistics.total_cancelled_orders }}</div>
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Rejected</div>
+                <div class="{{ card_title() }} text-2xl text-red-600">{{ statistics.total_rejected_orders }}</div>
+            </div>
         </div>
     </div>
     {% endif %}
 
     {% if orderbook_data %}
     <!-- Orders Table -->
-    <div class="card bg-base-100 shadow-xl">
-        <div class="card-body">
-            <h2 class="card-title">All Orders</h2>
-            
+    <div class="{{ card() }}">
+        <div class="{{ card_content('pt-6') }}">
+            <h2 class="font-semibold mb-3">All Orders</h2>
+
             <div class="overflow-x-auto">
-                <table class="table table-sm">
+                <table class="table table-sm table-cards">
                     <thead>
                         <tr>
                             <th>Time</th>
@@ -103,12 +117,12 @@
                     <tbody>
                         {% for order in orderbook_data %}
                         <tr class="hover">
-                            <td class="text-xs">{{ order.timestamp if order.timestamp else '-' }}</td>
+                            <td class="text-xs">{{ order.timestamp | date_time }}</td>
                             {% if not single_account %}
                             <td>
                                 <div class="flex items-center gap-2">
                                     {{ account_dot(order.account_id, order.account_name + ' · ' + order.broker) }}
-                                    <div>
+                                    <div data-pv="account">
                                         <div class="text-xs font-medium">{{ order.account_name }}</div>
                                         <div class="text-xs opacity-50">{{ order.broker }}</div>
                                     </div>
@@ -118,19 +132,27 @@
                             <td class="font-semibold">{{ order.symbol }}</td>
                             <td>{{ order.exchange }}</td>
                             <td>
-                                <span class="badge {{ 'badge-success' if order.action == 'BUY' else 'badge-error' }} badge-sm">
+                                <span class="{{ BUY_BADGE if order.action == 'BUY' else badge('destructive') }}">
                                     {{ order.action }}
                                 </span>
                             </td>
                             <td>{{ order.pricetype }}</td>
                             <td>{{ order.product }}</td>
-                            <td class="font-mono">{{ order.quantity }}</td>
-                            <td class="font-mono">₹{{ "%.2f"|format(order.price|float) }}</td>
+                            <td class="font-mono" data-pv="qty">{{ order.quantity }}</td>
+                            <td class="font-mono" data-pv="value">₹{{ "%.2f"|format(order.price|float) }}</td>
                             <td>
-                                {% set status_class = 'badge-success' if order.order_status == 'complete' else 'badge-warning' if order.order_status in ['open', 'pending'] else 'badge-error' if order.order_status == 'rejected' else 'badge-ghost' %}
-                                <span class="badge {{ status_class }} badge-sm">
-                                    {{ order.order_status }}
-                                </span>
+                                {# Icon+text, not a badge pill - matches OpenAlgo's statusConfig exactly
+                                   (complete=green check, rejected=red x, cancelled=gray x, anything
+                                   else incl. open/pending=blue clock, same fallback OpenAlgo uses). #}
+                                {% if order.order_status == 'complete' %}
+                                <div class="flex items-center gap-1 text-green-500">{{ check_circle('h-4 w-4') }}<span class="text-sm">complete</span></div>
+                                {% elif order.order_status == 'rejected' %}
+                                <div class="flex items-center gap-1 text-red-500">{{ x_circle('h-4 w-4') }}<span class="text-sm">rejected</span></div>
+                                {% elif order.order_status == 'cancelled' %}
+                                <div class="flex items-center gap-1 text-base-content/50">{{ x_circle('h-4 w-4') }}<span class="text-sm">cancelled</span></div>
+                                {% else %}
+                                <div class="flex items-center gap-1 text-blue-500">{{ clock('h-4 w-4') }}<span class="text-sm">{{ order.order_status }}</span></div>
+                                {% endif %}
                             </td>
                             <td class="font-mono text-xs">{{ order.orderid }}</td>
                         </tr>
@@ -143,13 +165,13 @@
     
     {% else %}
     <!-- No Orders -->
-    <div class="card bg-base-100 shadow-xl">
-        <div class="card-body text-center py-16">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-20 w-20 mx-auto mb-4 text-base-content/30" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+    <div class="{{ card() }}">
+        <div class="{{ card_content() }} text-center py-16">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-20 w-20 mx-auto mb-4 text-muted-foreground/40" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
             </svg>
             <h2 class="text-2xl font-bold mb-2">No Orders Found</h2>
-            <p class="text-base-content/70 max-w-md mx-auto">
+            <p class="text-muted-foreground max-w-md mx-auto">
                 {% if accounts|length == 0 %}
                 You need to add a trading account first to view orders.
                 {% else %}
@@ -158,8 +180,8 @@
             </p>
             {% if accounts|length == 0 %}
             <div class="mt-6">
-                <a href="{{ url_for('accounts.add') }}" class="btn btn-primary">
-                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <a href="{{ url_for('accounts.add') }}" class="{{ button('default') }}">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
                     </svg>
                     Add Account

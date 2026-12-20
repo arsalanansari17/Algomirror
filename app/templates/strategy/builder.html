@@ -1,6 +1,6 @@
 {% extends "layout.html" %}
 
-{% block title %}Strategy Builder - AlgoMirror{% endblock %}
+{% block title %}Strategy Builder - SkyShieldEdge{% endblock %}
 
 {% block head %}
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
@@ -101,7 +101,7 @@
     background: #161922 !important;
 }
 </style>
-<div class="container mx-auto px-4 py-6">
+<div>
     <!-- Header -->
     <div class="flex justify-between items-center mb-6">
         <div>
@@ -214,7 +214,7 @@
                 <h2 class="card-title mb-3">Risk Management</h2>
 
                 <!-- Two columns in single row - compact layout -->
-                <div class="grid grid-cols-2 gap-6">
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     <!-- Traditional Risk Management Column -->
                     <div id="traditional-risk-section" class="bg-base-200/30 rounded-lg p-3">
                         <label class="flex items-center gap-2 cursor-pointer mb-2">
@@ -224,7 +224,7 @@
                                    {% if strategy and not strategy.supertrend_exit_enabled and (strategy.max_loss or strategy.max_profit or strategy.trailing_sl) %}checked{% endif %}>
                             <span class="font-semibold text-sm ">Traditional</span>
                         </label>
-                        <div class="flex gap-2" id="traditional-risk-fields">
+                        <div class="grid grid-cols-2 md:flex gap-2" id="traditional-risk-fields">
                             <div class="form-control flex-1">
                                 <label class="label py-0"><span class="label-text text-xs ">Max Loss (₹)</span></label>
                                 <input type="number" id="maxLoss" class="input input-bordered input-sm "
@@ -258,7 +258,7 @@
                                    {% if strategy and strategy.supertrend_exit_enabled %}checked{% endif %}>
                             <span class="font-semibold text-sm ">Supertrend</span>
                         </label>
-                        <div class="flex gap-2" id="supertrend-risk-fields">
+                        <div class="grid grid-cols-2 md:flex gap-2" id="supertrend-risk-fields">
                             <div class="form-control flex-1">
                                 <label class="label py-0"><span class="label-text text-xs ">Exit Type</span></label>
                                 <select id="supertrendExitType" class="select select-bordered select-sm " disabled>
@@ -335,9 +335,9 @@
         <!-- Tabs for Orderbook, Tradebook, Positions -->
         <div class="card bg-base-100 shadow-lg mb-6">
             <div class="card-body">
-                <div class="flex justify-between items-center mb-4">
+                <div class="flex justify-between items-center flex-wrap gap-2 mb-4">
                     <h2 class="card-title">Strategy Execution Tracking</h2>
-                    <div class="flex gap-2">
+                    <div class="flex flex-wrap gap-2">
                         <button type="button" onclick="refreshStrategyData()" class="btn btn-ghost btn-sm">
                             <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
@@ -355,17 +355,17 @@
 
                 <!-- Tabs -->
                 <div class="border-b border-base-300 mb-4">
-                    <div class="flex space-x-2">
-                        <button type="button" class="px-6 py-3 font-semibold border-b-2 border-transparent text-base-content/60 hover:text-base-content hover:border-base-300" id="tab-orderbook" onclick="showStrategyTab('orderbook', this)">
+                    <div class="flex space-x-2 overflow-x-auto">
+                        <button type="button" class="px-3 md:px-6 py-3 font-semibold whitespace-nowrap border-b-2 border-transparent text-base-content/60 hover:text-base-content hover:border-base-300" id="tab-orderbook" onclick="showStrategyTab('orderbook', this)">
                             Orderbook
                         </button>
-                        <button type="button" class="px-6 py-3 font-semibold border-b-2 border-transparent text-base-content/60 hover:text-base-content hover:border-base-300" id="tab-tradebook" onclick="showStrategyTab('tradebook', this)">
+                        <button type="button" class="px-3 md:px-6 py-3 font-semibold whitespace-nowrap border-b-2 border-transparent text-base-content/60 hover:text-base-content hover:border-base-300" id="tab-tradebook" onclick="showStrategyTab('tradebook', this)">
                             Tradebook
                         </button>
-                        <button type="button" class="px-6 py-3 font-semibold border-b-2 border-primary text-primary" id="tab-positions" onclick="showStrategyTab('positions', this)">
+                        <button type="button" class="px-3 md:px-6 py-3 font-semibold whitespace-nowrap border-b-2 border-primary text-primary" id="tab-positions" onclick="showStrategyTab('positions', this)">
                             Positions
                         </button>
-                        <button type="button" class="px-6 py-3 font-semibold border-b-2 border-transparent text-base-content/60 hover:text-base-content hover:border-base-300" id="tab-riskmonitor" onclick="showStrategyTab('riskmonitor', this)">
+                        <button type="button" class="px-3 md:px-6 py-3 font-semibold whitespace-nowrap border-b-2 border-transparent text-base-content/60 hover:text-base-content hover:border-base-300" id="tab-riskmonitor" onclick="showStrategyTab('riskmonitor', this)">
                             Risk Monitor
                         </button>
                     </div>

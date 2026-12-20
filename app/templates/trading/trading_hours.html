@@ -1,11 +1,11 @@
 {% extends "layout.html" %}
 
-{% block title %}Trading Hours - AlgoMirror{% endblock %}
+{% block title %}Trading Hours - SkyShieldEdge{% endblock %}
 
 {% block content %}
-<div class="container mx-auto px-4 py-8">
+<div>
     <!-- Header -->
-    <div class="flex justify-between items-center mb-6">
+    <div class="flex justify-between items-center flex-wrap gap-3 mb-6">
         <h1 class="text-3xl font-bold">Trading Hours Management</h1>
         <button onclick="addNewTemplate()" class="btn btn-primary">
             <svg class="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -16,7 +16,7 @@
     </div>
 
     <!-- Templates List -->
-    <div class="grid gap-6">
+    <div class="grid grid-cols-1 gap-6">
         {% for template in templates %}
         <div class="card bg-base-200 shadow-lg">
             <div class="card-body">

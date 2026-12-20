@@ -4,6 +4,7 @@
 import os
 import logging
 import warnings
+from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from flask import Flask
 
@@ -144,9 +145,9 @@ def setup_logging(app):
     except Exception as e:
         app.logger.warning(f'Failed to attach JSON error handler: {e}')
 
-def create_app(config_name=None):
+def create_app(config_name=None, start_background_services=True):
     global limiter
-    
+
     if config_name is None:
         config_name = os.environ.get('FLASK_ENV', 'development')
     
@@ -229,6 +230,7 @@ def create_app(config_name=None):
     from app.margin import margin_bp
     from app.api import api_bp
     from app.tradingview import tradingview_bp
+    from app.admin import admin_bp
 
     app.register_blueprint(auth_bp, url_prefix='/auth')
     app.register_blueprint(main_bp)
@@ -239,6 +241,16 @@ def create_app(config_name=None):
     app.register_blueprint(margin_bp)  # url_prefix defined in blueprint
     app.register_blueprint(api_bp, url_prefix='/api')
     app.register_blueprint(tradingview_bp)  # url_prefix defined in blueprint (/tradingview)
+    app.register_blueprint(admin_bp)  # url_prefix defined in blueprint (/admin)
+
+    # Shared daily-close store, read by every OpenAlgo instance for P&L valuation.
+    # Server-to-server with its own key (PRICE_STORE_API_KEY): no session, so no CSRF
+    # token, and a curve load reads hundreds of symbols in seconds.
+    from app.prices import prices_bp
+    from app.utils.rate_limiter import limiter as _limiter
+    app.register_blueprint(prices_bp)
+    csrf.exempt(prices_bp)
+    _limiter.exempt(prices_bp)
 
     # Diagnose blueprint — admin-only debugging UI + APIs at /diagnose
     from app.diagnose import diagnose_bp
@@ -253,6 +265,117 @@ def create_app(config_name=None):
             from app.models import User
             _registration_cache['available'] = (User.query.count() == 0)
         return dict(registration_available=_registration_cache['available'])
+
+    # Context processor for the strategy-engine feature flag (not cached -
+    # admin can toggle this at any time via Admin > Platform Settings)
+    @app.context_processor
+    def inject_strategy_engine_flag():
+        from flask_login import current_user
+        if not current_user.is_authenticated:
+            return dict(strategy_engine_enabled=True)
+        from app.models import AppSettings
+        return dict(strategy_engine_enabled=AppSettings.get().strategy_engine_enabled)
+
+    # Context processor for Privacy Mode's configured categories (not cached,
+    # same reasoning as above - admin can change this via Platform Settings
+    # at any time). privacy_fields_string feeds directly into
+    # <html data-privacy-fields="..."> so the CSS masking rules blur exactly
+    # the categories currently checked - no separate on/off switch, each
+    # checkbox takes effect the moment it's saved.
+    @app.context_processor
+    def inject_plot_watermark():
+        # Small text in the corner of the P&L plots (e.g. your X handle); empty = none.
+        return dict(plot_watermark=app.config.get('PLOT_WATERMARK', ''))
+
+    @app.context_processor
+    def inject_privacy_settings():
+        from flask_login import current_user
+        if not current_user.is_authenticated:
+            return dict(privacy_fields_string='')
+        from app.models import AppSettings
+        return dict(privacy_fields_string=AppSettings.get().privacy_fields_string())
+
+    # Cache-busting for static assets. nginx serves /static/ with
+    # `Cache-Control: public, max-age=2592000, immutable` (30 days) for
+    # performance, which means browsers never even re-check compiled.css
+    # after a deploy - a query param keyed on the file's mtime changes the
+    # URL (and therefore the browser's cache key) every time the file
+    # actually changes, without needing to touch that nginx policy.
+    @app.template_global()
+    def asset_version(filename):
+        try:
+            path = os.path.join(app.static_folder, filename)
+            return str(int(os.path.getmtime(path)))
+        except OSError:
+            return '0'
+
+    # Indian digit grouping (last 3 digits, then pairs - 22,33,362.89, not
+    # 2,233,362.89) - matches OpenAlgo's own number display, which gets this
+    # for free from `Intl.NumberFormat('en-IN', ...)` in the browser. Jinja/
+    # Python have no locale-independent equivalent, so it's built by hand
+    # here rather than depending on the server's OS locale being set to
+    # en_IN (which it generally isn't, and installing/toggling a system
+    # locale just for this is worse than 15 lines of pure string logic).
+    @app.template_filter('inr')
+    def format_inr(value):
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            value = 0.0
+        negative = value < 0
+        integer_part, decimal_part = f'{abs(value):.2f}'.split('.')
+        if len(integer_part) <= 3:
+            grouped = integer_part
+        else:
+            last3, rest = integer_part[-3:], integer_part[:-3]
+            pairs = []
+            while len(rest) > 2:
+                pairs.insert(0, rest[-2:])
+                rest = rest[:-2]
+            if rest:
+                pairs.insert(0, rest)
+            grouped = ','.join(pairs) + ',' + last3
+        result = f'{grouped}.{decimal_part}'
+        return f'-{result}' if negative else result
+
+    # Server-rendered timestamp formatting (fork-only) - for pages that
+    # print an order/trade timestamp directly in Jinja rather than via the
+    # client-side JS re-render path (app/static/js/format_time.js has the
+    # same function for that path; kept in sync by hand, same as
+    # tradebook.html's EXCHANGE_SEGMENT_MAP already is with OpenAlgo's
+    # Python-side derive_segment()). Every current broker (Zerodha, Kotak)
+    # now normalizes its own order/trade timestamps to canonical ISO 8601
+    # before OpenAlgo ever returns them (broker/{zerodha,kotak}/mapping/
+    # order_data.py on the OpenAlgo side) - the fallback formats below exist
+    # only in case one of the 3 accounts is running an OpenAlgo build from
+    # before that normalization landed, not the common case.
+    #
+    # Full date+time always, live or historical - a time-only display on
+    # the live (today-only) view read as "the date is missing" rather than
+    # "this is always today," so both views show date+time unconditionally
+    # now (previously live used a time-only formatter). Retired the
+    # time-only `time_only` filter this replaced - dead code once every
+    # call site moved to this one.
+    def _parse_broker_timestamp(value):
+        if not value:
+            return None
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            pass
+        for fmt in ('%d-%m-%Y %H:%M:%S', '%d-%b-%Y %H:%M:%S'):
+            try:
+                return datetime.strptime(value, fmt)
+            except ValueError:
+                continue
+        return None
+
+    @app.template_filter('date_time')
+    def format_date_time(value):
+        """Full date+time - matches OpenAlgo's OrderBook/TradeBook
+        formatDateTime()."""
+        parsed = _parse_broker_timestamp(value)
+        return parsed.strftime('%d %b %Y, %I:%M:%S %p') if parsed else (value or '-')
 
     # CSRF error handler - redirects to login with message when session expires
     @app.errorhandler(CSRFError)
@@ -305,102 +428,122 @@ def create_app(config_name=None):
     with app.app_context():
         db.create_all()
         app.logger.debug('Database tables created', extra={'event': 'db_init'})
+        from app.models import AppSettings
+        strategy_engine_enabled = AppSettings.get().strategy_engine_enabled
 
-    # Initialize ping monitor
-    from app.utils.ping_monitor import ping_monitor
-    ping_monitor.init_app(app)
+    # Background services + the live primary-account ping below are skipped
+    # for one-off scripts (e.g. reset_password.py) via start_background_services=False -
+    # they have no business starting pollers/threads or flipping connection_status
+    # in the DB, and running a second copy of these threads alongside the real
+    # gunicorn process risks duplicate polling/races against the same DB and
+    # broker session.
+    if start_background_services:
+        # Initialize ping monitor
+        from app.utils.ping_monitor import ping_monitor
+        ping_monitor.init_app(app)
 
-    # Initialize option chain background service
-    from app.utils.background_service import option_chain_service
-    option_chain_service.start_service()
+        # Initialize option chain background service (market hours check, session
+        # cleanup, websocket reconnect - runs regardless of the strategy engine
+        # flag; only the risk manager / position monitor it starts later are gated)
+        from app.utils.background_service import option_chain_service
+        option_chain_service.start_service()
 
-    # Initialize order status poller (Phase 2)
-    from app.utils.order_status_poller import order_status_poller
-    order_status_poller.set_flask_app(app)  # Set app reference to avoid creating new app in thread
-    order_status_poller.start()
-    app.logger.debug('Order status poller started', extra={'event': 'poller_init'})
+        # Evening fill of the shared daily-close store (15:45 IST, weekdays). Off unless
+        # PRICE_FILLER_ENABLED=1: it is the only thing here that calls a broker for history.
+        if os.environ.get('PRICE_FILLER_ENABLED') == '1':
+            from app.utils.price_filler import start_scheduler as start_price_filler
+            start_price_filler(app)
 
-    # Recover any pending orders from database (handles app restarts)
-    with app.app_context():
-        recovered = order_status_poller.recover_pending_orders()
-        if recovered > 0:
-            app.logger.debug(f'Recovered {recovered} pending orders to polling queue', extra={'event': 'poller_recovery'})
+        if strategy_engine_enabled:
+            # Initialize order status poller (Phase 2)
+            from app.utils.order_status_poller import order_status_poller
+            order_status_poller.set_flask_app(app)  # Set app reference to avoid creating new app in thread
+            order_status_poller.start()
+            app.logger.debug('Order status poller started', extra={'event': 'poller_init'})
 
-    # Initialize Supertrend exit monitoring service
-    from app.utils.supertrend_exit_service import supertrend_exit_service
-    supertrend_exit_service.set_flask_app(app)
-    supertrend_exit_service.start_service()
-    app.logger.debug('Supertrend exit monitoring service started', extra={'event': 'supertrend_exit_init'})
+            # Recover any pending orders from database (handles app restarts)
+            with app.app_context():
+                recovered = order_status_poller.recover_pending_orders()
+                if recovered > 0:
+                    app.logger.debug(f'Recovered {recovered} pending orders to polling queue', extra={'event': 'poller_recovery'})
 
-    # Load existing primary and backup accounts within app context
-    with app.app_context():
-        from app.models import TradingAccount
-        primary = TradingAccount.query.filter_by(
-            is_primary=True,
-            is_active=True
-        ).first()
-        
-        backup_accounts = TradingAccount.query.filter_by(
-            is_active=True,
-            is_primary=False
-        ).order_by(TradingAccount.created_at).all()
-        
-        if primary:
-            app.logger.debug(f'Found primary account: {primary.account_name}')
-            if backup_accounts:
-                app.logger.debug(f'Found {len(backup_accounts)} backup accounts')
+            # Initialize Supertrend exit monitoring service
+            from app.utils.supertrend_exit_service import supertrend_exit_service
+            supertrend_exit_service.set_flask_app(app)
+            supertrend_exit_service.start_service()
+            app.logger.debug('Supertrend exit monitoring service started', extra={'event': 'supertrend_exit_init'})
+        else:
+            app.logger.debug('Strategy engine disabled - order poller and supertrend exit service not started', extra={'event': 'strategy_engine_disabled'})
 
-            # Register Flask app with background service
-            option_chain_service.set_flask_app(app)
+        # Load existing primary and backup accounts within app context
+        with app.app_context():
+            from app.models import TradingAccount
+            primary = TradingAccount.query.filter_by(
+                is_primary=True,
+                is_active=True
+            ).first()
 
-            # Set primary and backup accounts
-            option_chain_service.primary_account = primary
-            option_chain_service.backup_accounts = backup_accounts.copy()
+            backup_accounts = TradingAccount.query.filter_by(
+                is_active=True,
+                is_primary=False
+            ).order_by(TradingAccount.created_at).all()
 
-            # Check if within trading hours and trigger option chains
-            if primary.connection_status == 'connected':
-                app.logger.debug(f"Testing authentication for primary account: {primary.account_name}")
-                try:
-                    # Test API connection before starting option chains
-                    from app.utils.openalgo_client import ExtendedOpenAlgoAPI
-                    test_client = ExtendedOpenAlgoAPI(
-                        api_key=primary.get_api_key(),
-                        host=primary.host_url
-                    )
-                    # Quick ping test
-                    app.logger.debug(f"Sending ping to {primary.host_url}")
-                    ping_response = test_client.ping()
-                    app.logger.debug(f"Ping response: {ping_response}")
+            if primary:
+                app.logger.debug(f'Found primary account: {primary.account_name}')
+                if backup_accounts:
+                    app.logger.debug(f'Found {len(backup_accounts)} backup accounts')
 
-                    if ping_response.get('status') == 'success':
-                        app.logger.debug(f"Authentication successful, starting essential services in background")
-                        # Start position monitor and risk manager (NOT option chains)
-                        # Option chains load on-demand only when user visits the page
-                        import threading
-                        def delayed_start(flask_app, primary_acct):
-                            import time
-                            time.sleep(2)  # Wait for app to fully initialize
-                            try:
-                                with flask_app.app_context():
-                                    option_chain_service.on_primary_account_connected(primary_acct)
-                            except Exception as e:
-                                flask_app.logger.error(f"Error starting services: {e}")
-                        threading.Thread(target=delayed_start, args=(app, primary), daemon=True).start()
-                    else:
-                        # Authentication failed - update connection status
-                        app.logger.warning(f"Primary account {primary.account_name} authentication failed: {ping_response.get('message', 'Unknown error')}")
-                        app.logger.warning(f"Marking {primary.account_name} as disconnected")
+                # Register Flask app with background service
+                option_chain_service.set_flask_app(app)
+
+                # Set primary and backup accounts
+                option_chain_service.primary_account = primary
+                option_chain_service.backup_accounts = backup_accounts.copy()
+
+                # Check if within trading hours and trigger option chains
+                if primary.connection_status == 'connected':
+                    app.logger.debug(f"Testing authentication for primary account: {primary.account_name}")
+                    try:
+                        # Test API connection before starting option chains
+                        from app.utils.openalgo_client import ExtendedOpenAlgoAPI
+                        test_client = ExtendedOpenAlgoAPI(
+                            api_key=primary.get_api_key(),
+                            host=primary.host_url
+                        )
+                        # Quick ping test
+                        app.logger.debug(f"Sending ping to {primary.host_url}")
+                        ping_response = test_client.ping()
+                        app.logger.debug(f"Ping response: {ping_response}")
+
+                        if ping_response.get('status') == 'success':
+                            app.logger.debug(f"Authentication successful, starting essential services in background")
+                            # Start position monitor and risk manager (NOT option chains)
+                            # Option chains load on-demand only when user visits the page
+                            import threading
+                            def delayed_start(flask_app, primary_acct):
+                                import time
+                                time.sleep(2)  # Wait for app to fully initialize
+                                try:
+                                    with flask_app.app_context():
+                                        option_chain_service.on_primary_account_connected(primary_acct)
+                                except Exception as e:
+                                    flask_app.logger.error(f"Error starting services: {e}")
+                            threading.Thread(target=delayed_start, args=(app, primary), daemon=True).start()
+                        else:
+                            # Authentication failed - update connection status
+                            app.logger.warning(f"Primary account {primary.account_name} authentication failed: {ping_response.get('message', 'Unknown error')}")
+                            app.logger.warning(f"Marking {primary.account_name} as disconnected")
+                            primary.connection_status = 'disconnected'
+                            db.session.commit()
+                            app.logger.debug(f"Account {primary.account_name} marked as disconnected")
+                    except Exception as e:
+                        app.logger.error(f"Error testing primary account connection: {e}", exc_info=True)
+                        app.logger.warning(f"Marking {primary.account_name} as disconnected due to error")
                         primary.connection_status = 'disconnected'
                         db.session.commit()
-                        app.logger.debug(f"Account {primary.account_name} marked as disconnected")
-                except Exception as e:
-                    app.logger.error(f"Error testing primary account connection: {e}", exc_info=True)
-                    app.logger.warning(f"Marking {primary.account_name} as disconnected due to error")
-                    primary.connection_status = 'disconnected'
-                    db.session.commit()
-            else:
-                app.logger.debug(f"Primary account {primary.account_name} status is '{primary.connection_status}', not starting services")
+                else:
+                    app.logger.debug(f"Primary account {primary.account_name} status is '{primary.connection_status}', not starting services")
 
-    app.logger.debug('Background service initialized (option chains load on-demand)', extra={'event': 'service_init'})
-    
+        app.logger.debug('Background service initialized (option chains load on-demand)', extra={'event': 'service_init'})
+
     return app

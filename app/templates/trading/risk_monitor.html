@@ -1,13 +1,13 @@
 {% extends "layout.html" %}
 
-{% block title %}Risk Monitor - AlgoMirror{% endblock %}
+{% block title %}Risk Monitor - SkyShieldEdge{% endblock %}
 
 {% block page_title %}Risk Monitor{% endblock %}
 
 {% block content %}
 <div class="space-y-6">
     <!-- Header -->
-    <div class="flex justify-between items-center">
+    <div class="flex justify-between items-center flex-wrap gap-3">
         <div>
             <h1 class="text-3xl font-bold">Risk Monitor</h1>
             <p class="text-base-content/70 mt-1">
@@ -15,7 +15,7 @@
             </p>
         </div>
 
-        <div class="flex gap-2 items-center">
+        <div class="flex flex-wrap gap-2 items-center">
             <!-- Connection Status -->
             <div class="badge badge-lg gap-2" id="connectionStatus">
                 <span class="loading loading-spinner loading-xs"></span>

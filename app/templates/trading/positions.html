@@ -1,171 +1,1074 @@
 {% extends "layout.html" %}
-{% from 'macros/account_badge.html' import account_badge, account_dot, get_account_badge_color %}
+{% from 'macros/account_filter.html' import account_filter %}
+{% from 'macros/ui.html' import button, button_toggle_base, badge, card, card_header, card_title, card_description, card_content, input as ui_input, sortable_th %}
+{% from 'macros/icons.html' import pnl as icon_pnl, accounts as icon_merge, trending_up, trending_down %}
 
-{% block title %}Positions - AlgoMirror{% endblock %}
+{# Same as Holdings.tsx's formatPercent()/formatCurrency() convention - see
+   holdings.html's identical macros. Positions had none of these at all
+   before (raw "%.2f"|format() everywhere), so it never got Indian digit
+   grouping either. #}
+{% macro signed_pct(value, undefined_text='0.00') %}{% if value is not defined or value is none %}{{ undefined_text }}%{% else %}{{ "+" if value > 0 else "" }}{{ "%.2f"|format(value) }}%{% endif %}{% endmacro %}
+{% macro fmt_currency(value, undefined_text='0.00') %}{% if value is not defined or value is none %}₹{{ undefined_text }}{% elif value < 0 %}-₹{{ (-value)|inr }}{% else %}₹{{ value|inr }}{% endif %}{% endmacro %}
+{% macro signed_currency(value, undefined_text='0.00') %}{% if value is not defined or value is none %}₹{{ undefined_text }}{% elif value < 0 %}-₹{{ (-value)|inr }}{% else %}+₹{{ value|inr }}{% endif %}{% endmacro %}
+{% macro fmt_pct(value, undefined_text=none) %}{% if value is not defined or value is none %}{{ undefined_text if undefined_text is not none else "0.00%" }}{% else %}{{ "%.2f"|format(value) }}%{% endif %}{% endmacro %}
+
+{% block title %}Positions - SkyShieldEdge{% endblock %}
 
 {% block page_title %}Positions{% endblock %}
 
 {% block content %}
-<div class="space-y-6">
-    <!-- Header -->
-    <div class="flex justify-between items-center">
-        <div>
-            <h1 class="text-3xl font-bold">Open Positions</h1>
-            <p class="text-base-content/70 mt-1">
-                {{ "Showing positions for selected account" if single_account else "Showing positions across all accounts" }}
-            </p>
+{% set single_account = selected_account_ids|length == 1 %}
+{# Row Add / Exit buttons, shared look on Holdings and Positions. The hover
+   text colour is set here because DaisyUI's btn-outline hover otherwise
+   swaps it to base-100 (black on the dark theme, white on the light one). #}
+{% set ROW_ADD_BTN = 'btn btn-outline btn-xs h-7 px-3 border-green-600/40 text-green-600 hover:bg-green-600/10 hover:border-green-600 hover:text-green-600' %}
+{% set ROW_EXIT_BTN = 'btn btn-outline btn-xs h-7 px-3 border-red-600/40 text-red-600 hover:bg-red-600/10 hover:border-red-600 hover:text-red-600' %}
+{# Matches OpenAlgo's own EXCHANGE_COLORS/PRODUCT_COLORS constants exactly (Positions.tsx). #}
+{% set EXCHANGE_COLORS = {
+    'NSE': 'bg-cyan-500/20 text-cyan-600 border-cyan-500/30',
+    'BSE': 'bg-slate-500/20 text-slate-600 border-slate-500/30',
+    'NFO': 'bg-purple-500/20 text-purple-600 border-purple-500/30',
+    'BFO': 'bg-amber-500/20 text-amber-600 border-amber-500/30',
+    'MCX': 'bg-blue-500/20 text-blue-600 border-blue-500/30',
+    'CDS': 'bg-teal-500/20 text-teal-600 border-teal-500/30',
+} %}
+{% set PRODUCT_COLORS = {
+    'CNC': 'bg-purple-500/20 text-purple-600 border-purple-500/30',
+    'MIS': 'bg-cyan-500/20 text-cyan-600 border-cyan-500/30',
+    'NRML': 'bg-slate-500/20 text-slate-600 border-slate-500/30',
+} %}
+{% set BADGE_SHAPE = 'inline-flex items-center justify-center rounded-full border px-2 py-0.5 text-xs font-medium w-fit whitespace-nowrap shrink-0 gap-1 overflow-hidden' %}
+{% set acct_label = 'All accounts' if (not selected_account_ids or selected_account_ids|length == accounts|length) else ((accounts|selectattr('id', 'equalto', selected_account_ids[0])|map(attribute='account_name')|first) if selected_account_ids|length == 1 else (selected_account_ids|length ~ ' accounts')) %}
+<div class="space-y-3 md:space-y-6">
+    <!-- Toolbar: same layout as Holdings (search, filter with a count, ⋮ menu). -->
+    <div id="positionsToolbar" class="page-toolbar flex items-center gap-1 md:gap-2">
+        <div class="toolbar-lead flex-1 min-w-0 flex items-center gap-3">
+            <h1 class="hidden md:block text-2xl font-bold tracking-tight">Positions</h1>
+            <button type="button" class="toolbar-context md:hidden" onclick="positionsFiltersModal.showModal()">
+                <b>{{ acct_label }}</b><span id="ctxPositions"></span>
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="hidden md:block">{{ account_filter(accounts, selected_account_ids, 'trading.positions') }}</div>
         </div>
-        
-        <div class="flex gap-2 items-center">
-            <!-- Account Filter Dropdown -->
-            {% if accounts|length > 1 %}
-            <select class="select select-bordered select-sm h-9 min-w-[180px]" onchange="window.location.href = this.value">
-                <option value="{{ url_for('trading.positions') }}" {{ 'selected' if not single_account else '' }}>All Accounts</option>
-                {% for account in accounts %}
-                <option value="{{ url_for('trading.positions', account=account.id) }}" {{ 'selected' if single_account and selected_account_id == account.id else '' }}>
-                    {{ account.account_name }}
-                </option>
-                {% endfor %}
-            </select>
-            {% endif %}
-
-            <button onclick="location.reload()" class="btn btn-primary btn-sm h-9">
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
-                Refresh
-            </button>
-
-            <button onclick="exportToCSV('positions')" class="btn btn-success btn-sm h-9">
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-                Export CSV
-            </button>
+        {% if positions_data %}
+        <div class="toolbar-search relative hidden md:block md:w-64">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
+            <input type="text" id="positionsSearch" placeholder="Search symbol" autocomplete="off" class="{{ ui_input('pl-8 pr-8') }}" oninput="applyPositionsFilters()">
+            <button type="button" id="positionsSearchClear" onclick="clearPositionsSearch()" aria-label="Clear search" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">&times;</button>
+        </div>
+        <button type="button" class="toolbar-icon md:hidden" onclick="openToolbarSearch('positionsToolbar', 'positionsSearch')" aria-label="Search">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="m20 20-3.5-3.5"/></svg>
+        </button>
+        <button type="button" class="toolbar-cancel hidden" onclick="closeToolbarSearch('positionsToolbar'); clearPositionsSearch()">Cancel</button>
+        {% endif %}
+        <button type="button" id="positionsFiltersBtn" onclick="positionsFiltersModal.showModal()" class="toolbar-icon md:border md:border-base-300" aria-label="Filter">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 md:h-4 md:w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+            <span class="hidden md:inline text-sm">Filter</span>
+            <span id="positionsFiltersDot" class="toolbar-badge hidden"></span>
+        </button>
+        <div class="dropdown dropdown-end toolbar-more">
+            <div tabindex="0" role="button" class="toolbar-icon md:border md:border-base-300" aria-label="More">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 md:h-4 md:w-4" fill="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+            </div>
+            <ul tabindex="0" class="dropdown-content z-40 menu p-1.5 shadow-lg bg-base-100 border border-base-300 rounded-xl w-52 mt-1 text-sm">
+                <li><a onclick="location.reload()">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5"/></svg>Refresh</a></li>
+                {% if positions_data %}
+                <li><a onclick="exportToCSV('positions')">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Export CSV</a></li>
+                {% endif %}
+                {% if accounts %}
+                <li><a href="{{ url_for('trading.pnl_curve_page') }}">{{ icon_pnl('h-4 w-4') }}P&amp;L Plot</a></li>
+                {% endif %}
+                {% if positions_data %}
+                <li><a onclick="document.activeElement.blur(); closeAllPositions()" class="text-red-600">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" d="M6 18L18 6M6 6l12 12" /></svg>Close all</a></li>
+                {% endif %}
+            </ul>
         </div>
     </div>
 
+    {# Active-filter chips were replaced by the count on the filter icon; the
+       hidden bar stays so the existing script can keep writing to it. #}
+    <div id="positionsActiveFilters" class="hidden">
+        <span id="filterChipGrouping" class="hidden"></span>
+        <span id="filterChipsProduct"></span>
+        <span id="filterChipsDirection"></span>
+        <span id="filterChipsExchange"></span>
+        <span id="filterChipPositionsSearch" class="hidden"></span>
+    </div>
+
+    {% if stale_accounts %}
+    <div class="{{ card() }} p-3 text-sm text-red-600">
+        Could not reach the broker for {{ stale_accounts|join(', ') }}: its rows and P&amp;L below are the last saved
+        values, not live ones.
+    </div>
+    {% endif %}
+
     {% if positions_data %}
-    <!-- Portfolio Summary -->
-    <div class="stats shadow w-full">
-        <div class="stat">
-            <div class="stat-title">Total Positions</div>
-            <div class="stat-value">{{ positions_data|length }}</div>
+    <!-- Summary, phones -->
+    <div class="summary-card md:hidden">
+        <div class="summary-row">
+            <div class="summary-label">Total P&amp;L</div>
+            <div class="summary-val"><span data-stat="pospnl" data-sign data-pv="pnl">{{ signed_currency(total_pnl) }}</span></div>
         </div>
-        
-        <div class="stat">
-            <div class="stat-title">Total Invested</div>
-            <div class="stat-value text-primary">₹{{ "%.2f"|format(total_invested) }}</div>
-        </div>
-        
-        <div class="stat">
-            <div class="stat-title">Current Value</div>
-            <div class="stat-value text-info">₹{{ "%.2f"|format(total_current) }}</div>
-        </div>
-        
-        <div class="stat">
-            <div class="stat-title">Total P&L</div>
-            <div class="stat-value {{ 'text-success' if total_pnl >= 0 else 'text-error' }}">
-                ₹{{ "%.2f"|format(total_pnl) }}
+        <div class="summary-label mt-1"><span><span data-stat="posopen">{{ open_count }}</span> open · <span data-stat="poslong">{{ long_count }}</span> long · <span data-stat="posshort">{{ short_count }}</span> short</span></div>
+    </div>
+    <!-- Stats Cards, desktop -->
+    <div class="hidden md:grid gap-4 md:grid-cols-4">
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Open Positions</div>
+                <div class="{{ card_title() }} text-2xl" id="statTotalPositions">{{ open_count }}</div>
             </div>
-            {% if total_invested > 0 %}
-            <div class="stat-desc">{{ "%.2f"|format((total_pnl / total_invested) * 100) }}%</div>
-            {% endif %}
+        </div>
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Long</div>
+                <div class="{{ card_title() }} text-2xl text-green-600" id="statLong">{{ long_count }}</div>
+            </div>
+        </div>
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Short</div>
+                <div class="{{ card_title() }} text-2xl text-red-600" id="statShort">{{ short_count }}</div>
+            </div>
+        </div>
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Total P&amp;L</div>
+                <div id="statTotalPnl" data-pv="pnl" class="{{ card_title() }} text-2xl {{ 'text-green-600' if total_pnl >= 0 else 'text-red-600' }}">
+                    {{ signed_currency(total_pnl) }}
+                </div>
+            </div>
         </div>
     </div>
 
     <!-- Positions Table -->
-    <div class="card bg-base-100 shadow-xl">
-        <div class="card-body">
-            <h2 class="card-title">Open Positions</h2>
-            
-            <div class="overflow-x-auto">
-                <table class="table table-sm">
+    <div class="{{ card() }}">
+        <div class="{{ card_content('pt-0') }}">
+            <div class="pt-3 pb-4 flex items-center justify-between flex-wrap gap-3">
+                <h2 class="font-semibold">
+                    <span id="positionsCount">{{ positions_data|length }} position{{ '' if positions_data|length == 1 else 's' }}</span>
+                </h2>
+            </div>
+
+            <div class="overflow-x-auto mt-2">
+                <table class="table table-sm table-cards table-list list-positions">
                     <thead>
                         <tr>
-                            {% if not single_account %}
-                            <th>Account</th>
-                            {% endif %}
-                            <th>Symbol</th>
-                            <th>Exchange</th>
-                            <th>Product</th>
-                            <th>Qty</th>
-                            <th>Avg Price</th>
-                            <th>LTP</th>
-                            <th>P&L</th>
-                            <th>P&L %</th>
-                            <th>Value</th>
+                            {{ sortable_th('sortPositions', 'symbol', 'Symbol', align_right=False) }}
+                            <th class="font-medium text-foreground">Exchange</th>
+                            <th class="font-medium text-foreground">Product</th>
+                            {{ sortable_th('sortPositions', 'qty', 'Qty') }}
+                            {{ sortable_th('sortPositions', 'avgprice', 'Avg Price') }}
+                            <th class="text-right font-medium text-foreground">LTP</th>
+                            {{ sortable_th('sortPositions', 'pnl', 'P&L') }}
+                            {{ sortable_th('sortPositions', 'pnlpercent', 'P&L %') }}
+                            <th class="text-right font-medium text-foreground">Action</th>
                         </tr>
                     </thead>
-                    <tbody>
+                    <tbody id="positionsTbody">
                         {% for position in positions_data %}
-                        <tr class="hover">
-                            {% if not single_account %}
-                            <td>
-                                <div class="flex items-center gap-2">
-                                    {{ account_dot(position.account_id, position.account_name + ' · ' + position.broker) }}
-                                    <div>
-                                        <div class="text-xs font-medium">{{ position.account_name }}</div>
-                                        <div class="text-xs opacity-50">{{ position.broker }}</div>
-                                    </div>
-                                </div>
+                        {% set qty = position.get('quantity', 0)|float %}
+                        {% set is_closed = position.get('is_closed', qty == 0) %}
+                        <tr class="hover {{ 'opacity-60' if is_closed else '' }}"
+                            data-symbol="{{ position.get('symbol', '')|lower }}"
+                            data-exchange="{{ position.get('exchange', '') }}"
+                            data-product="{{ position.get('product', '') }}"
+                            data-direction="{{ 'CLOSED' if is_closed else ('LONG' if qty > 0 else 'SHORT') }}"
+                            data-qty="{{ qty }}"
+                            data-avgprice="{{ position.get('average_price', 0) or 0 }}"
+                            data-pnl="{{ position.get('pnl', 0) or 0 }}"
+                            data-pnlpercent="{{ position.get('pnl_percentage', 0) or 0 }}"
+                            data-ltp="{{ position.get('ltp', 0) or 0 }}"
+                            data-account-id="{{ position.get('account_id', '') }}"
+                            data-account-name="{{ position.get('account_name', '') }}">
+                            {# Account column removed - see KNOWN_ISSUES.md for where this
+                               info should resurface (account/broker still carried on the
+                               row via data-* attributes for that future work). Matches
+                               Holdings' identical removal. #}
+                            <td class="font-medium symbol-cell">
+                                {{ position.get('symbol', '') }}
+                                {% if is_closed %}<span class="{{ badge('outline') }} ml-1">Closed</span>{% endif %}
                             </td>
-                            {% endif %}
-                            <td class="font-semibold">{{ position.get('symbol', '') }}</td>
-                            <td>{{ position.get('exchange', '') }}</td>
-                            <td>{{ position.get('product', '') }}</td>
-                            <td class="font-mono {{ 'text-success' if position.get('quantity', 0)|float > 0 else 'text-error' }}">
+                            {# Not routed through badge('outline') - that variant hardcodes
+                               text-foreground, which would conflict with EXCHANGE_COLORS'
+                               own text-* class since Jinja string concat can't dedupe
+                               classes the way shadcn's cn()/twMerge does in the original. #}
+                            <td class="exchange-cell"><span class="{{ BADGE_SHAPE }} {{ EXCHANGE_COLORS.get(position.get('exchange', ''), 'text-foreground border-border') }}">{{ position.get('exchange', '') }}</span></td>
+                            <td class="product-cell"><span class="{{ BADGE_SHAPE }} {{ PRODUCT_COLORS.get(position.get('product', ''), 'text-foreground border-border') }}">{{ position.get('product', '') }}</span></td>
+                            {# Positions.tsx's Qty cell is font-medium, not font-mono - unlike
+                               Avg Price/LTP which genuinely are font-mono in the real source. #}
+                            <td class="text-right font-medium qty-cell {{ 'text-green-600' if qty > 0 else ('text-red-600' if qty < 0 else '') }}" data-pv="qty">
                                 {{ position.get('quantity', 0) }}
                             </td>
-                            <td class="font-mono">₹{{ "%.2f"|format(position.get('average_price', 0)|float) }}</td>
-                            <td class="font-mono">₹{{ "%.2f"|format(position.get('ltp', 0)|float) }}</td>
-                            <td class="font-mono {{ 'text-success' if position.get('pnl', 0)|float >= 0 else 'text-error' }}">
-                                ₹{{ "%.2f"|format(position.get('pnl', 0)|float) }}
+                            <td class="font-mono text-right avgprice-cell" data-pv="avgprice"{% if position.get('average_price_basis') == 'carry_forward_valuation' %} title="Kotak's overnight valuation (the previous settlement price), not your entry price"{% elif position.get('average_price_basis') == 'strategy_book' %} title="Entry average from the strategy book (Kotak reports its overnight valuation here)"{% endif %}>{{ fmt_currency(position.get('average_price', 0)|float) }}{% if position.get('average_price_basis') == 'carry_forward_valuation' %}*{% endif %}</td>
+                            <td class="font-mono text-right ltp-cell">{{ fmt_currency(position.get('ltp', 0)|float) if position.get('ltp') is not none else '-' }}</td>
+                            {% set row_pnl_positive = position.get('pnl', 0)|float >= 0 %}
+                            <td class="text-right font-medium pnl-cell whitespace-nowrap {{ 'text-green-600' if row_pnl_positive else 'text-red-600' }}" data-pv="pnl"{% if position.get('average_price_basis') == 'carry_forward_valuation' %} title="Kotak's figure for a leg carried from a previous day: only the move since the previous settlement, not the result since entry (the strategy book could not explain this row)"{% endif %}>
+                                <div class="flex items-center justify-end gap-1">
+                                    <span class="pnl-icon-up {{ '' if row_pnl_positive else 'hidden' }}">{{ trending_up('h-4 w-4') }}</span>
+                                    <span class="pnl-icon-down {{ 'hidden' if row_pnl_positive else '' }}">{{ trending_down('h-4 w-4') }}</span>
+                                    <span class="pnl-text">{{ signed_currency(position.get('pnl', 0)|float) }}</span>{% if position.get('average_price_basis') == 'carry_forward_valuation' %}*{% endif %}<span class="m-pct md:hidden">({{ signed_pct(position.get('pnl_percentage', 0)|float) }})</span>
+                                </div>
                             </td>
-                            <td class="{{ 'text-success' if position.get('pnl_percentage', 0)|float >= 0 else 'text-error' }}">
-                                {{ "%.2f"|format(position.get('pnl_percentage', 0)|float) }}%
+                            <td class="text-right pnlpercent-cell {{ 'text-green-600' if position.get('pnl_percentage', 0)|float >= 0 else 'text-red-600' }}" data-pv="pnl">
+                                {{ signed_pct(position.get('pnl_percentage', 0)|float) }}
                             </td>
-                            <td class="font-mono">₹{{ "%.2f"|format(position.get('current_value', 0)|float) }}</td>
+                            <td class="text-right action-cell">
+                                {% if not is_closed %}
+                                <div class="flex items-center justify-end gap-2"
+                                     data-order='{{ {"account_id": position.get("account_id"), "account_name": position.get("account_name", ""), "symbol": position.get("symbol", ""), "exchange": position.get("exchange", ""), "product": position.get("product", ""), "quantity": qty|int}|tojson }}'>
+                                    <button type="button" class="{{ ROW_ADD_BTN }}" onclick="openPosOrder(this, 'add')">Add</button>
+                                    <button type="button" class="{{ ROW_EXIT_BTN }}" onclick="openPosOrder(this, 'exit')">Exit</button>
+                                </div>
+                                {% else %}
+                                <span class="text-xs text-muted-foreground/50">—</span>
+                                {% endif %}
+                            </td>
                         </tr>
                         {% endfor %}
                     </tbody>
                 </table>
             </div>
+
+            <div id="positionsNoMatch" class="hidden text-center py-12 text-base-content/60">
+                No positions match your filters. Try adjusting or clearing the filters.
+            </div>
         </div>
     </div>
-    
+
     {% else %}
-    <!-- No Positions -->
-    <div class="card bg-base-100 shadow-xl">
-        <div class="card-body text-center py-16">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-20 w-20 mx-auto mb-4 text-base-content/30" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-            </svg>
-            <h2 class="text-2xl font-bold mb-2">No Open Positions</h2>
-            <p class="text-base-content/70 max-w-md mx-auto">
-                {% if accounts|length == 0 %}
-                You need to add a trading account first to view positions.
-                {% else %}
-                You don't have any open positions in your trading accounts.
-                {% endif %}
-            </p>
+    <!-- No Positions - matches OpenAlgo's real EmptyState component exactly
+         (see holdings.html's identical fix): flex column, h-12 icon at /50
+         opacity, text-lg font-medium title, text-sm description. -->
+    <div class="{{ card() }}">
+        <div class="{{ card_content() }}">
+            <div class="flex flex-col items-center justify-center py-12 text-center">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-12 w-12 text-muted-foreground/50 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                </svg>
+                <h3 class="text-lg font-medium">No Open Positions</h3>
+                <p class="text-sm text-muted-foreground mt-1">
+                    {% if accounts|length == 0 %}
+                    You need to add a trading account first to view positions.
+                    {% else %}
+                    You don't have any open positions in your trading accounts.
+                    {% endif %}
+                </p>
             {% if accounts|length == 0 %}
-            <div class="mt-6">
-                <a href="{{ url_for('accounts.add') }}" class="btn btn-primary">
-                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <div class="mt-4">
+                <a href="{{ url_for('accounts.add') }}" class="{{ button('default') }}">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
                     </svg>
                     Add Account
                 </a>
             </div>
             {% endif %}
+            </div>
         </div>
     </div>
     {% endif %}
 </div>
 
+<!-- Order Dialog - the row's Add / Exit buttons. Add repeats the position's
+     side (BUY for a long, SELL for a short), Exit takes the other side with the
+     full quantity filled in. The account, exchange and symbol are the row's. -->
+<dialog id="posOrderModal" class="modal">
+    <div class="modal-box max-w-sm">
+        <h3 class="font-semibold text-lg leading-none mb-1">
+            Place Order - <span id="posOrderAction" class="font-mono"></span>
+        </h3>
+        <p class="text-sm text-muted-foreground"><span id="posOrderSymbol"></span> · <span id="posOrderExchange"></span> · <span id="posOrderAccount" data-pv="account"></span></p>
+
+        <div class="space-y-4 py-2">
+            <div class="space-y-2">
+                <label class="text-xs">Action</label>
+                <div class="flex gap-2">
+                    <button type="button" id="posOrderBuyBtn" class="btn btn-sm flex-1" onclick="setPosOrderAction('BUY')">BUY</button>
+                    <button type="button" id="posOrderSellBtn" class="btn btn-sm flex-1" onclick="setPosOrderAction('SELL')">SELL</button>
+                </div>
+            </div>
+
+            <div class="space-y-2">
+                <label class="text-xs">Quantity</label>
+                <input type="number" id="posOrderQty" class="input input-bordered input-sm w-full" min="1" step="1">
+            </div>
+
+            <div class="grid grid-cols-2 gap-3">
+                <div class="space-y-2">
+                    <label class="text-xs">Price Type</label>
+                    <select id="posOrderPriceType" class="select select-bordered select-sm w-full" onchange="updatePosOrderPriceFields()">
+                        <option value="MARKET">Market</option>
+                        <option value="LIMIT">Limit</option>
+                        <option value="SL-M">SL-M</option>
+                        <option value="SL">SL-L</option>
+                    </select>
+                </div>
+                <div class="space-y-2">
+                    <label class="text-xs">Product</label>
+                    <select id="posOrderProduct" class="select select-bordered select-sm w-full">
+                        <option value="NRML">NRML</option>
+                        <option value="MIS">MIS</option>
+                        <option value="CNC">CNC</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="space-y-2 hidden" id="posOrderPriceWrap">
+                <label class="text-xs">Price</label>
+                <input type="number" id="posOrderPrice" class="input input-bordered input-sm w-full" min="0" step="0.05">
+            </div>
+
+            <div class="space-y-2 hidden" id="posOrderTriggerWrap">
+                <label class="text-xs">Trigger Price</label>
+                <input type="number" id="posOrderTrigger" class="input input-bordered input-sm w-full" min="0" step="0.05">
+            </div>
+
+            <p id="posOrderError" class="text-xs text-error hidden"></p>
+        </div>
+
+        <div class="modal-action">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="posOrderModal.close()">Cancel</button>
+            <button type="button" id="posOrderSubmitBtn" class="btn btn-sm" onclick="submitPosOrder()">Place Order</button>
+        </div>
+    </div>
+    <form method="dialog" class="modal-backdrop">
+        <button>close</button>
+    </form>
+</dialog>
+
+<!-- Filters Dialog -->
+<dialog id="positionsFiltersModal" class="modal modal-bottom sm:modal-middle">
+    <div class="modal-box sheet-box max-w-md">
+        <div class="sheet-grab sm:hidden"></div>
+        <div class="flex items-center justify-between mb-4">
+            <h3 class="font-semibold text-lg leading-none">Filter</h3>
+            <button type="button" class="text-sm font-medium text-red-600" onclick="clearPositionsFilters()">Clear all</button>
+        </div>
+
+        <div class="space-y-2 mb-4">
+            <label class="text-xs font-semibold uppercase tracking-wider text-base-content/60">Grouping</label>
+            <div class="flex flex-col gap-1" id="groupingLabels">
+                <label class="grouping-label flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-muted" data-value="none">
+                    <input type="radio" name="grouping" value="none" class="radio radio-sm radio-primary" checked onchange="setGrouping('none')">
+                    <span>None</span>
+                </label>
+                <label class="grouping-label flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-muted" data-value="underlying">
+                    <input type="radio" name="grouping" value="underlying" class="radio radio-sm radio-primary" onchange="setGrouping('underlying')">
+                    <span>Underlying</span>
+                </label>
+                <label class="grouping-label flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-muted" data-value="underlying_expiry">
+                    <input type="radio" name="grouping" value="underlying_expiry" class="radio radio-sm radio-primary" onchange="setGrouping('underlying_expiry')">
+                    <span>Underlying &amp; Expiry</span>
+                </label>
+            </div>
+        </div>
+
+        {% if not single_account and accounts|length > 1 %}
+        <div class="divider my-1"></div>
+
+        <div class="space-y-2 mb-4">
+            <label class="text-xs font-semibold uppercase tracking-wider text-base-content/60">Accounts</label>
+            <button type="button" id="mergePositionsBtn" onclick="toggleMergeView()" class="{{ button_toggle_base('sm') }} oa-toggle-inactive">
+                {{ icon_merge('h-4 w-4') }}
+                Merge Accounts
+            </button>
+        </div>
+        {% endif %}
+
+        <div class="divider my-1"></div>
+
+        <div class="space-y-2 mb-4">
+            <label class="text-xs font-semibold uppercase tracking-wider text-base-content/60">Product Type</label>
+            <div class="flex flex-wrap gap-2" id="productFilterBtns">
+                <button type="button" class="btn btn-sm btn-outline rounded-full" onclick="toggleChipFilter('product', 'CNC', this)">CNC</button>
+                <button type="button" class="btn btn-sm btn-outline rounded-full" onclick="toggleChipFilter('product', 'MIS', this)">MIS</button>
+                <button type="button" class="btn btn-sm btn-outline rounded-full" onclick="toggleChipFilter('product', 'NRML', this)">NRML</button>
+            </div>
+        </div>
+
+        <div class="space-y-2 mb-4">
+            <label class="text-xs font-semibold uppercase tracking-wider text-base-content/60">Direction</label>
+            <div class="flex flex-wrap gap-2" id="directionFilterBtns">
+                <button type="button" class="btn btn-sm btn-outline rounded-full" onclick="toggleChipFilter('direction', 'LONG', this)">Long</button>
+                <button type="button" class="btn btn-sm btn-outline rounded-full" onclick="toggleChipFilter('direction', 'SHORT', this)">Short</button>
+            </div>
+        </div>
+
+        <div class="space-y-2">
+            <label class="text-xs font-semibold uppercase tracking-wider text-base-content/60">Exchange</label>
+            <div class="flex flex-wrap gap-2" id="exchangeFilterBtns">
+                <button type="button" class="btn btn-sm btn-outline rounded-full" onclick="toggleChipFilter('exchange', 'NSE', this)">NSE</button>
+                <button type="button" class="btn btn-sm btn-outline rounded-full" onclick="toggleChipFilter('exchange', 'BSE', this)">BSE</button>
+                <button type="button" class="btn btn-sm btn-outline rounded-full" onclick="toggleChipFilter('exchange', 'NFO', this)">NFO</button>
+                <button type="button" class="btn btn-sm btn-outline rounded-full" onclick="toggleChipFilter('exchange', 'BFO', this)">BFO</button>
+                <button type="button" class="btn btn-sm btn-outline rounded-full" onclick="toggleChipFilter('exchange', 'MCX', this)">MCX</button>
+                <button type="button" class="btn btn-sm btn-outline rounded-full" onclick="toggleChipFilter('exchange', 'CDS', this)">CDS</button>
+            </div>
+        </div>
+
+        <button type="button" class="btn w-full mt-5 bg-base-content text-base-100 hover:bg-base-content/90 border-0" onclick="positionsFiltersModal.close()">Done</button>
+    </div>
+    <form method="dialog" class="modal-backdrop">
+        <button>close</button>
+    </form>
+</dialog>
+
 <script>
-// Auto-refresh disabled - use manual refresh button instead
+const POSITIONS_STORAGE_KEY = 'algomirror_positions_prefs';
+
+// Indian digit grouping (22,33,362.89, not 2,233,362.89) - matches the
+// server-rendered `inr` Jinja filter's fmt_currency() output, so live
+// filter/group/merge recomputes stay visually identical to the initial
+// render. See holdings.html's identical helper.
+const formatINR = (value) => (value < 0 ? '-' : '') + '₹' + Math.abs(value).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const signedINR = (value) => (value > 0 ? '+' : '') + formatINR(value);
+const signedPct = (value) => (value > 0 ? '+' : value < 0 ? '-' : '') + Math.abs(value).toFixed(2) + '%';
+// The filter icon shows how many filters are on; the context line names the grouping.
+function syncPositionsBadge() {
+    const n = (positionsFilters.product.length ? 1 : 0) + (positionsFilters.direction.length ? 1 : 0) +
+        (positionsFilters.exchange.length ? 1 : 0) + (positionsGrouping !== 'none' ? 1 : 0);
+    const badge = document.getElementById('positionsFiltersDot');
+    badge.textContent = n;
+    badge.classList.toggle('hidden', n === 0);
+    const ctx = document.getElementById('ctxPositions');
+    if (ctx) ctx.textContent = (typeof mergeViewOn !== 'undefined' && mergeViewOn ? ' · Merged' : '') +
+        (positionsGrouping === 'underlying' ? ' · By underlying' : positionsGrouping === 'underlying_expiry' ? ' · By expiry' : '');
+}
+
+let positionsFilters = { product: [], direction: [], exchange: [] };
+let positionsGrouping = 'none';
+let collapsedGroups = new Set();
+let positionsSort = { col: null, dir: 'asc' };
+let mergeViewOn = false;
+
+function loadPositionsPrefs() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(POSITIONS_STORAGE_KEY) || '{}');
+        if (saved.filters) {
+            positionsFilters.product = saved.filters.product || [];
+            positionsFilters.direction = saved.filters.direction || [];
+            positionsFilters.exchange = saved.filters.exchange || [];
+        }
+        if (saved.grouping) positionsGrouping = saved.grouping;
+        mergeViewOn = !!saved.mergeViewOn;
+    } catch (e) { /* ignore malformed prefs */ }
+}
+
+function savePositionsPrefs() {
+    localStorage.setItem(POSITIONS_STORAGE_KEY, JSON.stringify({ filters: positionsFilters, grouping: positionsGrouping, mergeViewOn }));
+}
+
+function toggleChipFilter(type, value, btn) {
+    const arr = positionsFilters[type];
+    const idx = arr.indexOf(value);
+    if (idx > -1) arr.splice(idx, 1); else arr.push(value);
+    savePositionsPrefs();
+    syncPositionsFilterButtons();
+    applyPositionsFilters();
+}
+
+function setGrouping(mode) {
+    positionsGrouping = mode;
+    collapsedGroups = new Set();
+    savePositionsPrefs();
+    applyPositionsFilters();
+}
+
+function syncPositionsFilterButtons() {
+    // filter-btn-active layers pink on top of the always-present btn-outline
+    // (utility beats DaisyUI's component-layer class regardless of source
+    // order) - matches OpenAlgo's real active-filter color exactly, unlike
+    // the theme's own btn-primary (black/white). Same fix as Holdings'
+    // identical filter buttons.
+    document.querySelectorAll('#productFilterBtns button').forEach(btn => {
+        const active = positionsFilters.product.includes(btn.textContent.trim());
+        btn.classList.toggle('filter-btn-active', active);
+    });
+    document.querySelectorAll('#directionFilterBtns button').forEach(btn => {
+        const value = btn.textContent.trim().toUpperCase();
+        const active = positionsFilters.direction.includes(value);
+        btn.classList.toggle('filter-btn-active', active);
+    });
+    document.querySelectorAll('#exchangeFilterBtns button').forEach(btn => {
+        const active = positionsFilters.exchange.includes(btn.textContent.trim());
+        btn.classList.toggle('filter-btn-active', active);
+    });
+    document.querySelectorAll('input[name="grouping"]').forEach(radio => {
+        radio.checked = radio.value === positionsGrouping;
+    });
+    // Matches Positions.tsx's grouping <label> exactly: the whole row gets a
+    // pink tint+border when selected, and its text turns pink+semibold -
+    // not just the native radio dot, which was all this had before.
+    document.querySelectorAll('.grouping-label').forEach(label => {
+        const active = label.dataset.value === positionsGrouping;
+        label.classList.toggle('bg-pink-500/10', active);
+        label.classList.toggle('border', active);
+        label.classList.toggle('border-pink-500/30', active);
+        const span = label.querySelector('span');
+        if (span) {
+            span.classList.toggle('text-pink-500', active);
+            span.classList.toggle('font-semibold', active);
+        }
+    });
+
+    syncPositionsBadge();
+}
+
+function currentPositionsSearchQuery() {
+    const el = document.getElementById('positionsSearch');
+    return el ? el.value.trim().toLowerCase() : '';
+}
+
+function clearPositionsSearch() {
+    document.getElementById('positionsSearch').value = '';
+    applyPositionsFilters();
+}
+
+function clearPositionsFilters() {
+    positionsFilters = { product: [], direction: [], exchange: [] };
+    positionsGrouping = 'none';
+    collapsedGroups = new Set();
+    const searchEl = document.getElementById('positionsSearch');
+    if (searchEl) searchEl.value = '';
+    savePositionsPrefs();
+    syncPositionsFilterButtons();
+    applyPositionsFilters();
+}
+
+// --- Symbol parsing (mirrors OpenAlgo's Positions.tsx parseSymbol) ---
+function parsePositionSymbol(symbol, exchange) {
+    if (exchange === 'NSE' || exchange === 'BSE') {
+        return { underlying: symbol, expiry: null };
+    }
+    let m = symbol.match(/^(.+?)(\d{1,2}[A-Z]{3}\d{2})FUT$/i);
+    if (m) return { underlying: m[1], expiry: m[2] };
+    m = symbol.match(/^(.+?)(\d{1,2}[A-Z]{3}\d{2})(\d+\.?\d*)(CE|PE)$/i);
+    if (m) return { underlying: m[1], expiry: m[2] };
+    return { underlying: symbol, expiry: null };
+}
+
+function getGroupKey(row) {
+    const exchange = row.dataset.exchange;
+    const product = row.dataset.product;
+    if (exchange === 'NSE' || exchange === 'BSE') {
+        if (product === 'CNC') return 'Equity (Delivery)';
+        if (product === 'MIS') return 'Equity (Intraday)';
+    }
+    const parsed = parsePositionSymbol(row.dataset.symbol.toUpperCase(), exchange);
+    if (positionsGrouping === 'underlying_expiry' && parsed.expiry) {
+        return `${parsed.underlying} - ${parsed.expiry}`;
+    }
+    return parsed.underlying;
+}
+
+function applyPositionsFilters() {
+    // Strip any merged-view rows left over from before this filter/search
+    // change - otherwise they'd be counted alongside real rows in the pass
+    // below, then only get cleaned up after renderMergedView() runs at the end.
+    if (mergeViewOn) clearMergedView();
+
+    const query = currentPositionsSearchQuery();
+    const searchClear = document.getElementById('positionsSearchClear');
+    if (searchClear) searchClear.classList.toggle('hidden', query === '');
+
+    const rows = Array.from(document.querySelectorAll('#positionsTbody tr:not(.group-header-row)'));
+    let visiblePnl = 0;
+    rows.forEach(row => {
+        let show = true;
+        if (query && !row.dataset.symbol.includes(query)) show = false;
+        if (positionsFilters.product.length && !positionsFilters.product.includes(row.dataset.product)) show = false;
+        if (positionsFilters.direction.length && !positionsFilters.direction.includes(row.dataset.direction)) show = false;
+        if (positionsFilters.exchange.length && !positionsFilters.exchange.includes(row.dataset.exchange)) show = false;
+        row.dataset.filteredVisible = show ? '1' : '0';
+        if (show) {
+            visiblePnl += parseFloat(row.dataset.pnl) || 0;
+        }
+    });
+
+    // Total P&L stat matches whatever's currently filtered in, same as the
+    // per-group totals in regroupPositions() below - the server-rendered
+    // total_pnl (all positions, unfiltered) is only ever the initial value.
+    const totalPnlEl = document.getElementById('statTotalPnl');
+    if (totalPnlEl) {
+        totalPnlEl.textContent = signedINR(visiblePnl);
+        totalPnlEl.classList.toggle('text-green-600', visiblePnl >= 0);
+        totalPnlEl.classList.toggle('text-red-600', visiblePnl < 0);
+    }
+
+    const hasActive = query !== '' || positionsFilters.product.length || positionsFilters.direction.length ||
+        positionsFilters.exchange.length || positionsGrouping !== 'none';
+
+    document.querySelectorAll('[data-stat="pospnl"]').forEach(el => {
+        el.textContent = signedINR(visiblePnl);
+        el.classList.toggle('text-green-600', visiblePnl > 0);
+        el.classList.toggle('text-red-600', visiblePnl < 0);
+    });
+    const clearBtn = document.getElementById('positionsSearchClear');
+    if (clearBtn) clearBtn.classList.toggle('hidden', query === '');
+    if (mergeViewOn) renderMergedView();
+    regroupPositions();
+
+    // Count is read from the table AFTER merge (and grouping) run, not from
+    // the pre-merge `rows`/`visible` above - toggling Merge Accounts used to
+    // leave the "N positions" number showing the raw per-account leg count
+    // even though the table itself had just collapsed same-symbol rows
+    // together. `:not(.merge-hidden)` excludes the original per-account legs
+    // renderMergedView() folded away (they're still in the DOM, just hidden -
+    // without this, `total` double-counted both a merged row and the legs it
+    // replaced). `filteredVisible` (not the `hidden` class) is what "matches
+    // the current filters" means for the numerator - a row folded under a
+    // *collapsed* group still matches the filter, it's just visually nested
+    // away, so collapsing a group must not change this number either.
+    const finalRows = Array.from(document.querySelectorAll('#positionsTbody tr:not(.group-header-row):not(.merge-hidden)'));
+    const visible = finalRows.filter(row => row.dataset.filteredVisible === '1').length;
+    const total = finalRows.length;
+
+    // Open / Long / Short cards follow the table as it's finally shown
+    // (filters + merge), same as Total P&L above. Merging nets quantities
+    // across accounts, so a long leg and a short leg of the same instrument
+    // become one net row (or none, if it nets to zero).
+    const openRows = finalRows.filter(row =>
+        row.dataset.filteredVisible === '1' && (parseFloat(row.dataset.qty) || 0) !== 0);
+    const setStat = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = n; };
+    setStat('statTotalPositions', openRows.length);
+    setStat('statLong', openRows.filter(r => parseFloat(r.dataset.qty) > 0).length);
+    setStat('statShort', openRows.filter(r => parseFloat(r.dataset.qty) < 0).length);
+
+    const positionsCountEl = document.getElementById('positionsCount');
+    if (positionsCountEl) {
+        positionsCountEl.textContent = hasActive
+            ? `${visible} of ${total} position${total === 1 ? '' : 's'}`
+            : `${total} position${total === 1 ? '' : 's'}`;
+    }
+    const positionsNoMatchEl = document.getElementById('positionsNoMatch');
+    if (positionsNoMatchEl) positionsNoMatchEl.classList.toggle('hidden', visible !== 0 || total === 0);
+    syncPositionsBadge();
+    document.querySelectorAll('[data-stat="posopen"]').forEach(el => el.textContent = openRows.length);
+    document.querySelectorAll('[data-stat="poslong"]').forEach(el => el.textContent = openRows.filter(r => parseFloat(r.dataset.qty) > 0).length);
+    document.querySelectorAll('[data-stat="posshort"]').forEach(el => el.textContent = openRows.filter(r => parseFloat(r.dataset.qty) < 0).length);
+}
+
+function updateActiveFiltersBar(query, hasActive) {
+    const bar = document.getElementById('positionsActiveFilters');
+    bar.classList.toggle('hidden', !hasActive);
+    bar.classList.toggle('flex', hasActive);
+
+    const groupingChip = document.getElementById('filterChipGrouping');
+    groupingChip.classList.toggle('hidden', positionsGrouping === 'none');
+    groupingChip.textContent = 'Grouped: ' + (positionsGrouping === 'underlying' ? 'Underlying' : 'Underlying & Expiry');
+
+    const chipHtml = (values) => values.map(v =>
+        `<span class="badge bg-pink-500/10 text-pink-600 border border-pink-500/30 mr-1">${v}</span>`
+    ).join('');
+    document.getElementById('filterChipsProduct').innerHTML = chipHtml(positionsFilters.product);
+    document.getElementById('filterChipsDirection').innerHTML = chipHtml(positionsFilters.direction);
+    document.getElementById('filterChipsExchange').innerHTML = chipHtml(positionsFilters.exchange);
+
+    const searchChip = document.getElementById('filterChipPositionsSearch');
+    searchChip.classList.toggle('hidden', query === '');
+    searchChip.textContent = 'Search: ' + query;
+}
+
+function regroupPositions() {
+    const tbody = document.getElementById('positionsTbody');
+    // Called unconditionally from applyPositionsFilters() on every load and
+    // every filter/merge change - #positionsTbody doesn't exist at all when
+    // there are zero positions (the whole table is server-side conditional
+    // on positions_data, see the empty-state markup below), which otherwise
+    // threw on every single page load/toggle in that state.
+    if (!tbody) return;
+    // Remove any existing synthetic group header rows
+    tbody.querySelectorAll('.group-header-row').forEach(el => el.remove());
+
+    const rows = Array.from(tbody.querySelectorAll('tr'));
+    rows.forEach(row => row.classList.remove('hidden'));
+
+    if (positionsGrouping === 'none') {
+        rows.forEach(row => {
+            row.classList.toggle('hidden', row.dataset.filteredVisible === '0');
+        });
+        return;
+    }
+
+    // Bucket rows by group key
+    const groups = {};
+    rows.forEach(row => {
+        const key = getGroupKey(row);
+        row.dataset.groupkey = key;
+        (groups[key] = groups[key] || []).push(row);
+    });
+
+    const sortedKeys = Object.keys(groups).sort((a, b) => {
+        const aEq = a.startsWith('Equity'), bEq = b.startsWith('Equity');
+        if (aEq && !bEq) return -1;
+        if (!aEq && bEq) return 1;
+        return a.localeCompare(b);
+    });
+
+    sortedKeys.forEach(key => {
+        const groupRows = groups[key];
+        const visibleRows = groupRows.filter(r => r.dataset.filteredVisible !== '0');
+        // Detach and reinsert in group order
+        groupRows.forEach(r => tbody.appendChild(r));
+
+        if (visibleRows.length === 0) {
+            groupRows.forEach(r => r.classList.add('hidden'));
+            return;
+        }
+
+        let totalPnl = 0, totalInvestment = 0;
+        visibleRows.forEach(r => {
+            totalPnl += parseFloat(r.dataset.pnl) || 0;
+            totalInvestment += Math.abs(parseFloat(r.dataset.avgprice) || 0) * Math.abs(parseFloat(r.dataset.qty) || 0);
+        });
+        const pnlPercent = totalInvestment > 0 ? (totalPnl / totalInvestment) * 100 : 0;
+        const isCollapsed = collapsedGroups.has(key);
+        const colCount = document.querySelectorAll('thead th').length;
+
+        const headerRow = document.createElement('tr');
+        headerRow.className = 'group-header-row bg-muted/50 cursor-pointer hover';
+        headerRow.onclick = () => toggleGroupCollapse(key);
+        const pnlClass = totalPnl >= 0 ? 'text-green-600' : 'text-red-600';
+        headerRow.innerHTML = `
+            <td colspan="${Math.max(colCount - 3, 1)}">
+                <div class="flex items-center gap-2 font-semibold">
+                    <span>${isCollapsed ? '▶' : '▼'}</span>
+                    <span>${key}</span>
+                    <span class="badge badge-sm badge-outline">${visibleRows.length}</span>
+                </div>
+            </td>
+            <td class="text-right font-bold ${pnlClass}">${totalPnl >= 0 ? '+' : ''}${formatINR(totalPnl)}</td>
+            <td class="text-right font-semibold ${pnlClass}">${pnlPercent >= 0 ? '+' : ''}${pnlPercent.toFixed(2)}%</td>
+            <td></td>
+        `;
+        groupRows[0].before(headerRow);
+
+        groupRows.forEach(r => {
+            const hiddenByFilter = r.dataset.filteredVisible === '0';
+            r.classList.toggle('hidden', hiddenByFilter || isCollapsed);
+        });
+    });
+}
+
+function toggleGroupCollapse(key) {
+    if (collapsedGroups.has(key)) collapsedGroups.delete(key); else collapsedGroups.add(key);
+    regroupPositions();
+}
+
+// Shared by toggleMergeView() and the initial page-load restore (see
+// DOMContentLoaded below) - the button's visual state has to match
+// mergeViewOn whichever path set it, not just a user click.
+function syncMergeButton() {
+    const btn = document.getElementById('mergePositionsBtn');
+    if (btn) {
+        btn.classList.toggle('oa-toggle-active', mergeViewOn);
+        btn.classList.toggle('oa-toggle-inactive', !mergeViewOn);
+    }
+}
+
+function toggleMergeView() {
+    setTimeout(syncPositionsBadge, 0);
+    mergeViewOn = !mergeViewOn;
+    syncMergeButton();
+    savePositionsPrefs();
+    // Route through applyPositionsFilters() either way (not renderMergedView()
+    // directly) so the totals/grouping recompute runs consistently regardless
+    // of whether merge was just turned on or off.
+    if (!mergeViewOn) clearMergedView();
+    applyPositionsFilters();
+}
+
+function clearMergedView() {
+    document.querySelectorAll('#positionsTbody tr.merged-row').forEach(row => row.remove());
+    document.querySelectorAll('#positionsTbody tr.merge-hidden').forEach(row => {
+        row.classList.remove('merge-hidden');
+    });
+}
+
+// Client-side only - combines rows for the same symbol+exchange+product across
+// accounts into one synthetic row (summed qty, quantity-weighted avg price,
+// summed P&L/value), listing the combined accounts in the Account cell instead
+// of hiding the column. Nothing is persisted; toggling off just restores the
+// original rows. Runs before regroupPositions() (not after) so grouping,
+// collapse and sort all see one row per merged instrument rather than one per
+// account - the merged row carries the same symbol/exchange/product dataset
+// as a normal row, so getGroupKey() and sortPositions() need no changes.
+function renderMergedView() {
+    clearMergedView();
+    const tbody = document.getElementById('positionsTbody');
+    if (!tbody) return; // no positions at all - see regroupPositions()'s note
+    const rows = Array.from(tbody.querySelectorAll('tr:not(.group-header-row):not(.merged-row)'))
+        .filter(row => row.dataset.filteredVisible === '1');
+
+    const groups = {};
+    rows.forEach(row => {
+        const key = `${row.dataset.symbol}|${row.dataset.exchange}|${row.dataset.product}`;
+        (groups[key] = groups[key] || []).push(row);
+    });
+
+    Object.values(groups).forEach(group => {
+        if (group.length < 2) return;
+
+        // Some brokers' positions API doesn't return a live LTP at all (e.g.
+        // Kotak - the field is just missing/0), so a leg from that account
+        // would otherwise show ₹0 as the merged row's LTP even though the
+        // position is real. Since every leg in the group is the same
+        // instrument, backfill a zero/missing LTP from whichever other leg
+        // in the group actually has one, rather than trusting each leg's own
+        // (possibly broker-starved) reported LTP.
+        const representativeLtp = group
+            .map(row => parseFloat(row.dataset.ltp) || 0)
+            .find(v => v > 0) || 0;
+
+        let qty = 0, weightedAvgNum = 0, pnl = 0, investment = 0;
+        const accountNames = [];
+        group.forEach(row => {
+            const q = parseFloat(row.dataset.qty) || 0;
+            const avg = parseFloat(row.dataset.avgprice) || 0;
+            qty += q;
+            weightedAvgNum += q * avg;
+            pnl += parseFloat(row.dataset.pnl) || 0;
+            investment += Math.abs(q) * Math.abs(avg);
+            if (row.dataset.accountName) accountNames.push(row.dataset.accountName);
+            row.classList.add('hidden', 'merge-hidden');
+            row.dataset.filteredVisible = '0';
+        });
+        const avgPrice = qty !== 0 ? weightedAvgNum / qty : 0;
+        const pnlPercent = investment > 0 ? (pnl / investment * 100) : 0;
+        const isClosed = qty === 0;
+        const direction = isClosed ? 'CLOSED' : (qty > 0 ? 'LONG' : 'SHORT');
+
+        const merged = group[0].cloneNode(true);
+        merged.classList.remove('hidden', 'merge-hidden', 'opacity-60');
+        merged.classList.add('merged-row');
+        merged.classList.toggle('opacity-60', isClosed);
+        merged.dataset.qty = qty;
+        merged.dataset.avgprice = avgPrice;
+        merged.dataset.pnl = pnl;
+        merged.dataset.pnlpercent = pnlPercent;
+        merged.dataset.ltp = representativeLtp;
+        merged.dataset.direction = direction;
+        merged.dataset.filteredVisible = '1';
+        delete merged.dataset.accountId;
+
+        // accountNames is still collected above (kept for the future work
+        // noted in KNOWN_ISSUES.md on where to resurface it) but no longer
+        // rendered into a dedicated column - there isn't one anymore.
+
+        // A merged row's net quantity can differ from any single leg (e.g. one
+        // account long, another short) - rebuild the "Closed" badge from the
+        // merged total rather than keeping whatever group[0] happened to render.
+        const symbolCell = merged.querySelector('.symbol-cell');
+        if (symbolCell) {
+            const symbolName = (group[0].dataset.symbol || '').toUpperCase();
+            symbolCell.textContent = '';
+            symbolCell.appendChild(document.createTextNode(symbolName + ' '));
+            if (isClosed) {
+                const badge = document.createElement('span');
+                badge.className = 'badge badge-xs badge-ghost ml-1';
+                badge.textContent = 'Closed';
+                symbolCell.appendChild(badge);
+            }
+        }
+
+        const qtyCell = merged.querySelector('.qty-cell');
+        if (qtyCell) {
+            qtyCell.textContent = qty;
+            qtyCell.classList.toggle('text-green-600', qty > 0);
+            qtyCell.classList.toggle('text-red-600', qty < 0);
+        }
+        const avgCell = merged.querySelector('.avgprice-cell');
+        if (avgCell) avgCell.textContent = formatINR(avgPrice);
+        // Same symbol quotes the same live price on every account, so use
+        // whichever leg actually reported one rather than assuming group[0] did.
+        const ltpCell = merged.querySelector('.ltp-cell');
+        if (ltpCell) ltpCell.textContent = formatINR(representativeLtp);
+        const pnlCell = merged.querySelector('.pnl-cell');
+        if (pnlCell) {
+            const pnlText = pnlCell.querySelector('.pnl-text');
+            if (pnlText) pnlText.textContent = signedINR(pnl);
+            const mPct = pnlCell.querySelector('.m-pct');
+            if (mPct) mPct.textContent = '(' + signedPct(pnlPercent) + ')';
+            const pnlUp = pnlCell.querySelector('.pnl-icon-up');
+            const pnlDown = pnlCell.querySelector('.pnl-icon-down');
+            if (pnlUp) pnlUp.classList.toggle('hidden', pnl < 0);
+            if (pnlDown) pnlDown.classList.toggle('hidden', pnl >= 0);
+            pnlCell.classList.toggle('text-green-600', pnl >= 0);
+            pnlCell.classList.toggle('text-red-600', pnl < 0);
+        }
+        const pnlPercentCell = merged.querySelector('.pnlpercent-cell');
+        if (pnlPercentCell) {
+            pnlPercentCell.textContent = signedPct(pnlPercent);
+            pnlPercentCell.classList.toggle('text-green-600', pnlPercent >= 0);
+            pnlPercentCell.classList.toggle('text-red-600', pnlPercent < 0);
+        }
+        // A merged row spans more than one account, so there's no single
+        // (account_id, symbol) left to close - replace the action button with
+        // a placeholder, same reasoning as the tag-trigger replacement in the
+        // Holdings page's merge view.
+        const actionCell = merged.querySelector('.action-cell');
+        if (actionCell) actionCell.innerHTML = '<span class="text-xs text-base-content/30">—</span>';
+
+        group[group.length - 1].after(merged);
+    });
+}
+
+function sortPositions(col) {
+    positionsSort.dir = (positionsSort.col === col && positionsSort.dir === 'asc') ? 'desc' : 'asc';
+    positionsSort.col = col;
+    const tbody = document.getElementById('positionsTbody');
+    if (!tbody) return; // no positions at all - unreachable in practice
+    // (the header this is bound to doesn't exist either then), guarded for
+    // consistency with regroupPositions()/renderMergedView().
+    const rows = Array.from(tbody.querySelectorAll('tr:not(.group-header-row)'));
+    const dir = positionsSort.dir === 'asc' ? 1 : -1;
+
+    rows.sort((a, b) => {
+        if (col === 'symbol') return dir * a.dataset.symbol.localeCompare(b.dataset.symbol);
+        const aVal = parseFloat(a.dataset[col]) || 0;
+        const bVal = parseFloat(b.dataset[col]) || 0;
+        return dir * (aVal - bVal);
+    });
+    rows.forEach(row => tbody.appendChild(row));
+
+    // Reset every header to its default static hint icon, then swap the
+    // actively-sorted column's to a directional one - see sortHoldings()
+    // for the identical pattern.
+    document.querySelectorAll('.sort-icon-default').forEach(el => el.classList.remove('hidden'));
+    document.querySelectorAll('.sort-icon-up, .sort-icon-down').forEach(el => el.classList.add('hidden'));
+    document.querySelector(`.sort-icon-default[data-col="${col}"]`)?.classList.add('hidden');
+    document.querySelector(`.sort-icon-${positionsSort.dir === 'asc' ? 'up' : 'down'}[data-col="${col}"]`)?.classList.remove('hidden');
+
+    regroupPositions();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    loadPositionsPrefs();
+    syncPositionsFilterButtons();
+    syncMergeButton();
+    applyPositionsFilters();
+});
+
+function showPositionsToast(message, type) {
+    const notification = document.createElement('div');
+    notification.className = `alert ${type === 'success' ? 'alert-success' : type === 'info' ? 'alert-info' : 'alert-error'} fixed top-4 right-4 z-50 max-w-sm`;
+    const span = document.createElement('span');
+    span.textContent = message;
+    notification.appendChild(span);
+    document.body.appendChild(notification);
+    setTimeout(() => notification.remove(), 4000);
+}
+
+// Row Add / Exit. Add repeats the position's side (BUY for a long, SELL for a
+// short) with the quantity left blank; Exit takes the other side with the
+// full open quantity filled in, so it closes the position unless edited.
+let posOrderRow = null;
+
+function openPosOrder(btn, intent) {
+    posOrderRow = JSON.parse(btn.closest('[data-order]').dataset.order);
+    const isLong = posOrderRow.quantity > 0;
+    const action = (intent === 'add') === isLong ? 'BUY' : 'SELL';
+    document.getElementById('posOrderSymbol').textContent = posOrderRow.symbol;
+    document.getElementById('posOrderExchange').textContent = posOrderRow.exchange;
+    document.getElementById('posOrderAccount').textContent = posOrderRow.account_name;
+    const product = document.getElementById('posOrderProduct');
+    if (![...product.options].some(o => o.value === posOrderRow.product)) {
+        product.add(new Option(posOrderRow.product, posOrderRow.product));
+    }
+    product.value = posOrderRow.product;
+    document.getElementById('posOrderPriceType').value = 'MARKET';
+    document.getElementById('posOrderPrice').value = '';
+    document.getElementById('posOrderTrigger').value = '';
+    document.getElementById('posOrderError').classList.add('hidden');
+    updatePosOrderPriceFields();
+    setPosOrderAction(action);
+    posOrderModal.showModal();
+}
+
+// Flipping BUY/SELL inside the dialog re-fills the quantity: the full open
+// quantity when the new side closes the position, blank when it adds to it.
+function setPosOrderAction(action) {
+    const buyBtn = document.getElementById('posOrderBuyBtn');
+    const sellBtn = document.getElementById('posOrderSellBtn');
+    buyBtn.dataset.selected = action === 'BUY' ? '1' : '0';
+    sellBtn.dataset.selected = action === 'SELL' ? '1' : '0';
+    buyBtn.className = 'btn btn-sm flex-1 ' + (action === 'BUY' ? 'bg-green-600 hover:bg-green-700 border-green-600 text-white' : 'btn-outline');
+    sellBtn.className = 'btn btn-sm flex-1 ' + (action === 'SELL' ? 'bg-red-600 hover:bg-red-700 border-red-600 text-white' : 'btn-outline');
+    const label = document.getElementById('posOrderAction');
+    label.textContent = action;
+    label.className = 'font-mono ' + (action === 'BUY' ? 'text-success' : 'text-error');
+    const submitBtn = document.getElementById('posOrderSubmitBtn');
+    submitBtn.textContent = 'Place ' + action + ' Order';
+    submitBtn.className = 'btn btn-sm ' + (action === 'BUY' ? 'bg-green-600 hover:bg-green-700 border-green-600 text-white' : 'bg-red-600 hover:bg-red-700 border-red-600 text-white');
+    const closes = (action === 'SELL') === (posOrderRow.quantity > 0);
+    document.getElementById('posOrderQty').value = closes ? Math.abs(posOrderRow.quantity) : '';
+}
+
+function updatePosOrderPriceFields() {
+    const priceType = document.getElementById('posOrderPriceType').value;
+    document.getElementById('posOrderPriceWrap').classList.toggle('hidden', !(priceType === 'LIMIT' || priceType === 'SL'));
+    document.getElementById('posOrderTriggerWrap').classList.toggle('hidden', !(priceType === 'SL-M' || priceType === 'SL'));
+}
+
+async function submitPosOrder() {
+    const errorEl = document.getElementById('posOrderError');
+    errorEl.classList.add('hidden');
+    const action = document.getElementById('posOrderBuyBtn').dataset.selected === '1' ? 'BUY' : 'SELL';
+    const closes = (action === 'SELL') === (posOrderRow.quantity > 0);
+    const submitBtn = document.getElementById('posOrderSubmitBtn');
+    submitBtn.disabled = true;
+    try {
+        const resp = await fetchWithCSRF("{{ url_for('trading.place_holding_order') }}", {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                account_id: posOrderRow.account_id,
+                symbol: posOrderRow.symbol,
+                exchange: posOrderRow.exchange,
+                action: action,
+                quantity: document.getElementById('posOrderQty').value,
+                price_type: document.getElementById('posOrderPriceType').value,
+                product: document.getElementById('posOrderProduct').value,
+                price: document.getElementById('posOrderPrice').value || null,
+                trigger_price: document.getElementById('posOrderTrigger').value || null,
+                source: closes ? 'positions_exit' : 'positions_add',
+            })
+        });
+        const data = await resp.json();
+        if (data.status !== 'success') {
+            errorEl.textContent = data.message || 'Failed to place order';
+            errorEl.classList.remove('hidden');
+            return;
+        }
+        posOrderModal.close();
+        showPositionsToast(data.message || 'Order placed', 'success');
+        setTimeout(() => location.reload(), 1500);
+    } catch (e) {
+        errorEl.textContent = 'Failed to place order';
+        errorEl.classList.remove('hidden');
+    } finally {
+        submitBtn.disabled = false;
+    }
+}
+
+async function closeAllPositions() {
+    if (!confirm('Close all open positions currently shown on this page at market price? This cannot be undone.')) return;
+    try {
+        showPositionsToast('Closing all positions...', 'info');
+        const response = await fetchWithCSRF('{{ url_for("trading.close_all_open_positions") }}' + window.location.search, {
+            method: 'POST'
+        });
+        const data = await response.json();
+        showPositionsToast(data.message || 'Close-all request sent', data.status === 'error' ? 'error' : 'success');
+        setTimeout(() => location.reload(), 1500);
+    } catch (e) {
+        showPositionsToast('Error closing all positions', 'error');
+    }
+}
 
 function exportToCSV(type) {
     // Get the table
@@ -175,9 +1078,9 @@ function exportToCSV(type) {
         return;
     }
 
-    // Convert table to CSV
+    // Convert table to CSV (skip rows hidden by filters/grouping/collapse)
     let csv = [];
-    const rows = table.querySelectorAll('tr');
+    const rows = table.querySelectorAll('tr:not(.hidden)');
 
     for (let i = 0; i < rows.length; i++) {
         const row = [];
@@ -185,9 +1088,11 @@ function exportToCSV(type) {
 
         for (let j = 0; j < cols.length; j++) {
             // Get text content and clean it
-            let data = cols[j].innerText.replace(/(\r\n|\n|\r)/gm, '').trim();
+            let data = cols[j].innerText.replace(/(\r\n|\n|\r)/gm, ' ').trim();
             // Remove rupee symbol
             data = data.replace(/₹/g, '');
+            // Drop the carried-valuation footnote marker so the number stays numeric
+            data = data.replace(/\*$/, '');
             // Escape quotes
             data = data.replace(/"/g, '""');
             // Add quotes if contains comma
@@ -215,5 +1120,6 @@ function exportToCSV(type) {
     link.click();
     document.body.removeChild(link);
 }
+
 </script>
 {% endblock %}

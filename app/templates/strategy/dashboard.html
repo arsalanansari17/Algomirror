@@ -1,16 +1,16 @@
 {% extends "layout.html" %}
 
-{% block title %}Strategy Dashboard - AlgoMirror{% endblock %}
+{% block title %}Strategy Dashboard - SkyShieldEdge{% endblock %}
 
 {% block content %}
-<div class="container mx-auto px-4 py-6">
+<div>
     <!-- Header -->
-    <div class="flex justify-between items-center mb-6">
+    <div class="flex justify-between items-center flex-wrap gap-3 mb-6">
         <div>
-            <h1 class="text-3xl font-bold">Multi-Strategy Trading Platform</h1>
+            <h1 class="text-3xl font-bold tracking-tight">Multi-Strategy Trading Platform</h1>
             <p class="text-base-content/70 mt-1">Manage unlimited strategies across multiple accounts</p>
         </div>
-        <div class="flex gap-3 items-center">
+        <div class="flex flex-wrap gap-3 items-center">
             <!-- Market Status Indicator -->
             <div id="marketStatusBadge" class="badge badge-lg gap-2" style="display: none;">
                 <span class="loading loading-spinner loading-xs"></span>
@@ -88,9 +88,9 @@
     <!-- Strategy Templates Section -->
     <div class="card bg-base-100 shadow-lg mb-6">
         <div class="card-body">
-            <div class="flex justify-between items-center mb-4">
+            <div class="flex justify-between items-center flex-wrap gap-2 mb-4">
                 <h2 class="card-title">Strategy Templates</h2>
-                <div class="flex gap-2">
+                <div class="flex flex-wrap gap-2">
                     <button onclick="checkExpiredExecutions()" class="btn btn-ghost btn-sm" title="Check for expired positions">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
@@ -113,7 +113,7 @@
             </div>
             {% else %}
             <div class="overflow-x-auto">
-                <table class="table">
+                <table class="table table-cards">
                     <thead>
                         <tr>
                             <th>Strategy Name</th>
@@ -944,7 +944,7 @@ function deleteStrategy(strategyId, forceDelete = false) {
                                 <svg class="w-4 h-4 text-success" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
                                 </svg>
-                                Manually closed positions (outside AlgoMirror)
+                                Manually closed positions (outside SkyShieldEdge)
                             </li>
                             <li class="flex items-center gap-2">
                                 <svg class="w-4 h-4 text-success" fill="none" stroke="currentColor" viewBox="0 0 24 24">

@@ -1,13 +1,13 @@
 {% extends "layout.html" %}
 
-{% block title %}Spread Monitor - {{ strategy.name }} - AlgoMirror{% endblock %}
+{% block title %}Spread Monitor - {{ strategy.name }} - SkyShieldEdge{% endblock %}
 
 {% block content %}
-<div class="container mx-auto px-4 py-6">
+<div>
     <!-- Header -->
     <div class="flex justify-between items-center mb-6">
         <div>
-            <h1 class="text-2xl font-bold">Spread Monitor: {{ strategy.name }}</h1>
+            <h1 class="text-2xl font-bold tracking-tight">Spread Monitor: {{ strategy.name }}</h1>
             <p class="text-base-content/70">Real-time spread monitoring with Supertrend indicator</p>
         </div>
         <div class="flex gap-2">
@@ -152,7 +152,7 @@
         <div class="card-body">
             <h2 class="card-title mb-4">Strategy Legs</h2>
             <div class="overflow-x-auto">
-                <table class="table table-compact">
+                <table class="table table-compact table-cards">
                     <thead>
                         <tr>
                             <th>Leg #</th>

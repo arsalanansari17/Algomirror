@@ -3,9 +3,123 @@
 @tailwind utilities;
 
 /* ============================================
-   GOOGLE FONTS - JetBrains Mono for Terminal
-   ============================================ */
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+   OPENALGO PARITY TOKENS
+   ============================================
+   Raw oklch triplets (no wrapping oklch()) so Tailwind's <alpha-value>
+   pattern in tailwind.config.js works for opacity modifiers (bg-oaprimary/90
+   etc), mirroring shadcn's own convention. Values are the REAL computed
+   styles read from a live OpenAlgo instance - its checked-in index.css has
+   an old, dead HSL "Bloomberg terminal" color block earlier in the file
+   that a later unlayered :root/.dark block silently overrides via CSS
+   cascade layers (unlayered always beats layered, regardless of source
+   order). Do not "restore"
+   the colorful values from that dead block; they are not what OpenAlgo
+   actually renders. */
+[data-theme="light"], :root {
+    --background: 1 0 0;
+    --foreground: 0.145 0 0;
+    --card: 1 0 0;
+    --card-foreground: 0.145 0 0;
+    --popover: 1 0 0;
+    --popover-foreground: 0.145 0 0;
+    --oa-primary: 0.205 0 0;
+    --oa-primary-foreground: 0.985 0 0;
+    --oa-secondary: 0.97 0 0;
+    --oa-secondary-foreground: 0.205 0 0;
+    --muted: 0.97 0 0;
+    --muted-foreground: 0.556 0 0;
+    --oa-accent: 0.97 0 0;
+    --oa-accent-foreground: 0.205 0 0;
+    --destructive: 0.577 0.245 27.325;
+    --destructive-foreground: 0.985 0 0;
+    --oa-border: 0.922 0 0;
+    --oa-input: 0.922 0 0;
+    --oa-ring: 0.708 0 0;
+}
+
+[data-theme="dark"] {
+    --background: 0.145 0 0;
+    --foreground: 0.985 0 0;
+    --card: 0.205 0 0;
+    --card-foreground: 0.985 0 0;
+    --popover: 0.205 0 0;
+    --popover-foreground: 0.985 0 0;
+    --oa-primary: 0.922 0 0;
+    --oa-primary-foreground: 0.205 0 0;
+    --oa-secondary: 0.269 0 0;
+    --oa-secondary-foreground: 0.985 0 0;
+    --muted: 0.269 0 0;
+    --muted-foreground: 0.708 0 0;
+    --oa-accent: 0.269 0 0;
+    --oa-accent-foreground: 0.985 0 0;
+    --destructive: 0.704 0.191 22.216;
+    --destructive-foreground: 0.985 0 0;
+    /* OpenAlgo's real dark border/input are translucent whites
+       (oklch(1 0 0 / 10%) / 15%) - approximated as solid dark grays here
+       since embedding a slash-alpha in the variable would break the
+       <alpha-value> opacity-modifier pattern used everywhere else. */
+    --oa-border: 0.3 0 0;
+    --oa-input: 0.35 0 0;
+    --oa-ring: 0.556 0 0;
+}
+
+/* Analyzer/paper-trading theme - matches the broker's Analyzer/sandbox mode,
+   a real per-account state, not just decorative theme parity. */
+[data-theme="analyzer"] {
+    --background: 0.16 0.02 280;
+    --foreground: 0.95 0.02 280;
+    --card: 0.2 0.025 280;
+    --card-foreground: 0.95 0.02 280;
+    --popover: 0.2 0.025 280;
+    --popover-foreground: 0.95 0.02 280;
+    --oa-primary: 0.7 0.2 280;
+    --oa-primary-foreground: 0.98 0 0;
+    --oa-secondary: 0.28 0.03 280;
+    --oa-secondary-foreground: 0.95 0.02 280;
+    --muted: 0.28 0.025 280;
+    --muted-foreground: 0.7 0.03 280;
+    --oa-accent: 0.28 0.03 280;
+    --oa-accent-foreground: 0.95 0.02 280;
+    --destructive: 0.65 0.2 25;
+    --destructive-foreground: 0.98 0 0;
+    --oa-border: 0.35 0.04 280;
+    --oa-input: 0.35 0.04 280;
+    --oa-ring: 0.7 0.2 280;
+}
+
+/* ============================================
+   TOGGLE-STATE BUTTON HELPERS
+   ============================================
+   Several pages toggle a button's active/inactive look purely via JS
+   (classList.toggle), not a server re-render - merge-view, filter chips,
+   allocation basis, etc. Plain Tailwind utility classes can't be swapped
+   that way safely: two utility classes in the same category (e.g.
+   bg-oaprimary vs bg-background) have no defined winner when both are
+   present, since Tailwind's JIT output order isn't something to reason
+   about by hand. These two composite classes give JS exactly one
+   named class to add/remove instead, matching the button() macro's own
+   default/outline variants exactly so a toggled button looks identical
+   to a real button('default')/button('outline'). */
+.oa-toggle-active {
+    @apply bg-oaprimary text-oaprimary-foreground border-oaprimary hover:bg-oaprimary/90;
+}
+.oa-toggle-inactive {
+    @apply border border-border bg-background text-foreground hover:bg-oaaccent hover:text-oaaccent-foreground;
+}
+
+/* Same reasoning, for the filter/allocation-basis toggle buttons in
+   Holdings' Filters dialog specifically - OpenAlgo's own Button there
+   composes 'bg-pink-500 hover:bg-pink-600' onto the active state via
+   React's tailwind-merge (which can safely delete the variant's own
+   bg-primary before adding this), a capability plain class-string
+   concatenation doesn't have. Toggled ON TOP of the always-present
+   `btn btn-outline rounded-full` (DaisyUI component-layer classes,
+   which a utility-layer override always beats regardless of source
+   order - safe, unlike composing with a *macro's* utility-only variant
+   string). */
+.filter-btn-active {
+    @apply bg-pink-500 hover:bg-pink-600 text-white border-pink-500;
+}
 
 /* ============================================
    BASE STYLES
@@ -53,6 +167,38 @@
   @apply border border-current bg-transparent;
 }
 
+/* DaisyUI's own .table component silently shrinks thead/tfoot font-size to
+   .75rem (12px) - smaller than the rest of the table's .875rem (14px,
+   matching Tailwind's own text-sm) - AND mutes their text color to 60%
+   opacity, via its compiled
+   `.table :where(thead,tfoot){font-size:.75rem;font-weight:700;color:oklch(var(--bc)/.6);...}`
+   rule. OpenAlgo's real Table component applies text-sm uniformly with no
+   thead/tfoot distinction at all, and cells like the footer's Invested/
+   Current (no color class of their own, meaning "plain foreground") were
+   rendering muted/faded instead - confirmed via getComputedStyle() in a
+   real browser (oklch(0.985 0 0 / 0.6) measured, not the plain
+   oklch(0.985 0 0) every other cell gets), not just reading the CSS. A
+   plain utility class DIRECTLY on the th/td itself (font-medium, or a
+   color like text-green-600) DOES correctly override DaisyUI's rule, since
+   an inherited value always loses to any rule matching the element
+   directly - it's only cells with no color/weight class of their own
+   (inheriting from the thead/tfoot ancestor) that picked up DaisyUI's
+   forced values. This rule is genuinely more specific than DaisyUI's own
+   :where()-based one (:where() contributes zero to specificity, so
+   `.table :where(thead,tfoot)` and a plain utility class are tied and it
+   comes down to source order - `.table thead` includes a real
+   element-type selector, so it wins outright, no !important needed).
+   color:inherit restores whatever the ancestor cascade actually provides
+   (the normal foreground) rather than hardcoding a specific value, so it
+   stays correct across every theme (light/dark/analyzer) without needing
+   to track their tokens here. */
+.table thead,
+.table tfoot {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: inherit;
+}
+
 /* Responsive table */
 .table-responsive {
   @apply overflow-x-auto;
@@ -73,11 +219,6 @@
 
 .status-warning {
   @apply text-warning;
-}
-
-/* Typography */
-.font-mono {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Monaco, Consolas, monospace;
 }
 
 /* Gradient backgrounds */
@@ -114,6 +255,517 @@
 
   .navbar-center {
     @apply hidden;
+  }
+}
+
+/* ============================================
+   PHONES (below Tailwind's md, 768px)
+   ============================================ */
+@media (max-width: 767.98px) {
+  /* Tables marked .table-cards show each row as a two-column card; every
+     cell's heading comes from its column header (static/js/mobile_tables.js
+     writes data-label). The first cell (the symbol or name) and any
+     colspan cell take the full width. */
+  table.table-cards,
+  table.table-cards > tbody {
+    display: block;
+    width: 100%;
+  }
+  table.table-cards > thead {
+    display: none;
+  }
+  table.table-cards > tbody > tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 0.75rem;
+    row-gap: 0.5rem;
+    padding: 0.625rem 0.75rem;
+    margin-bottom: 0.5rem;
+    border: 1px solid oklch(var(--oa-border));
+    border-radius: 0.75rem;
+  }
+  table.table-cards > tbody > tr.hidden {
+    display: none;
+  }
+  table.table-cards > tbody > tr > td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  table.table-cards > tbody > tr > td::before {
+    content: attr(data-label);
+    display: block;
+    font-family: theme('fontFamily.sans');
+    font-size: 0.6875rem;
+    line-height: 1rem;
+    font-weight: 400;
+    letter-spacing: normal;
+    color: oklch(var(--muted-foreground));
+  }
+  /* The cards already have their own border; win back the width of the
+     page card's side padding around them. */
+  div:has(> table.table-cards) {
+    margin-left: -0.75rem;
+    margin-right: -0.75rem;
+  }
+  table.table-cards > tbody > tr > td:first-child,
+  table.table-cards > tbody > tr > td[colspan] {
+    grid-column: 1 / -1;
+  }
+  table.table-cards > tbody > tr > td:first-child::before,
+  table.table-cards > tbody > tr > td[colspan]::before,
+  table.table-cards > tbody > tr > td[data-label=""]::before {
+    content: none;
+  }
+  table.table-cards > tbody > tr > td .justify-end {
+    justify-content: flex-start;
+  }
+
+  /* Summary cards two to a row, with smaller numbers so lakh and crore
+     values fit half the width. An odd last card takes the full row. */
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+  .stat-grid > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .stat-grid > * {
+    padding-top: 0.875rem;
+    padding-bottom: 0.875rem;
+    gap: 0.5rem;
+  }
+  .stat-grid > * > * {
+    padding-left: 0.875rem;
+    padding-right: 0.875rem;
+  }
+  .stat-grid .text-2xl,
+  .stat-grid .text-3xl {
+    font-size: 1.125rem;
+    line-height: 1.5rem;
+    overflow-wrap: anywhere;
+  }
+
+  /* A form field's default width (about 20 characters) must not push its
+     row past the screen. */
+  .form-control {
+    min-width: 0;
+  }
+  .form-control > input.input,
+  .form-control > select.select,
+  .form-control > textarea.textarea {
+    width: 100%;
+    min-width: 0;
+  }
+
+}
+
+/* Holdings and Positions on phones: a broker-app style list, three short
+   lines per row (symbol and P&L; qty, avg and LTP; invested or badges).
+   Tapping a row (static/js/mobile_tables.js adds .row-open) shows the rest
+   of its fields and its order buttons. */
+@media (max-width: 767.98px) {
+  table.table-cards.table-list > tfoot {
+    display: none;
+  }
+  div:has(> table.table-list) {
+    margin-top: 0;
+  }
+  /* No frame around the list: rows run straight on the page, divided by
+     thin lines, as in the broker apps. */
+  .bg-card:has(table.table-list) {
+    padding: 0;
+    gap: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .bg-card:has(table.table-list) > div {
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .bg-card:has(table.table-list) > div > div:first-child {
+    padding-top: 0;
+    padding-bottom: 0.25rem;
+    flex-wrap: nowrap;
+  }
+  .bg-card:has(table.table-list) > div > div:first-child > span,
+  .bg-card:has(table.table-list) > div > div:first-child > h2 {
+    margin-left: 0;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    white-space: nowrap;
+    color: oklch(var(--muted-foreground));
+  }
+  .bg-card:has(table.table-list) > div > div:first-child > div.relative {
+    max-width: 11rem;
+  }
+  .bg-card div:has(> table.table-list) {
+    margin-left: 0;
+    margin-right: 0;
+  }
+  table.table-cards.table-list > tbody > tr:not(.group-header-row) {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    column-gap: 0;
+    row-gap: 0;
+    margin: 0;
+    padding: 0.75rem 0;
+    border: 0;
+    border-bottom: 1px solid oklch(var(--oa-border) / 0.6);
+    border-radius: 0;
+    font-family: theme('fontFamily.sans');
+    font-variant-numeric: tabular-nums;
+    font-size: 0.75rem;
+    line-height: 1.125rem;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  table.table-cards.table-list > tbody > tr:last-child {
+    border-bottom: 0;
+  }
+  table.table-cards.table-list > tbody > tr.row-open {
+    background-color: oklch(var(--muted) / 0.5);
+  }
+  /* One cell per right-hand line: "P&L (P&L %)" and "LTP (day %)" each sit in a
+     single cell (the percentages are phone-only spans inside the P&L and LTP
+     cells). Separate grid columns for the percentages put the slack of the
+     wider line inside the narrower one, which showed as gaps (19 Dec). */
+  table.table-list.list-holdings > tbody > tr:not(.group-header-row) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "sym sym pnl"
+      "qty avg ltp"
+      "inv inv alo"
+      "cur cur cur"
+      "act act act";
+  }
+  table.table-list.list-holdings > tbody > tr > td.pnlpercent-cell,
+  table.table-list.list-holdings > tbody > tr > td.daychg-cell {
+    display: none;
+  }
+  table.table-list.list-holdings > tbody > tr > td .m-pct {
+    margin-left: 0.25rem;
+    font-size: 0.75rem;
+  }
+  table.table-list.list-holdings > tbody > tr > td.pnl-cell .m-pct {
+    margin-left: 0;
+    color: inherit;
+  }
+  table.table-list.list-holdings > tbody > tr > td .row-warn {
+    display: inline-flex;
+    vertical-align: -2px;
+    margin-right: 0.25rem;
+  }
+  /* Positions: P&L (P&L %) / Qty · Avg  LTP / product, exchange  close. */
+  table.table-list.list-positions > tbody > tr:not(.group-header-row) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "sym sym pnl"
+      "qty avg ltp"
+      "prd prd act"
+      "exc exc exc";
+  }
+  table.table-list.list-positions > tbody > tr > td.pnlpercent-cell {
+    display: none;
+  }
+  table.table-list.list-positions > tbody > tr > td.pnl-cell .m-pct {
+    font-size: 0.75rem;
+  }
+  /* Option symbols are long: let them wrap rather than cut them off. */
+  table.table-list.list-positions > tbody > tr > td.symbol-cell {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding-right: 0.5rem;
+  }
+
+  table.table-cards.table-list > tbody > tr > td {
+    font-family: inherit;
+    overflow-wrap: normal;
+    white-space: nowrap;
+    color: oklch(var(--foreground) / 0.85);
+    padding-top: 0.25rem;
+  }
+  table.table-cards.table-list > tbody > tr > td::before {
+    content: none;
+    display: inline;
+    font-size: inherit;
+    line-height: inherit;
+  }
+  table.table-list > tbody > tr > td.symbol-cell {
+    grid-area: sym;
+    padding-top: 0;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    font-weight: 500;
+    color: oklch(var(--foreground));
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  table.table-list > tbody > tr > td.pnl-cell {
+    grid-area: pnl;
+    padding-top: 0;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    font-weight: 400;
+    text-align: right;
+  }
+  table.table-list > tbody > tr > td.pnl-cell.text-green-600,
+  table.table-list > tbody > tr > td.pnlpercent-cell.text-green-600,
+  table.table-list > tbody > tr > td.daychg-cell.text-green-600 {
+    color: rgb(22 163 74);
+  }
+  table.table-list > tbody > tr > td.pnl-cell.text-red-600,
+  table.table-list > tbody > tr > td.pnlpercent-cell.text-red-600,
+  table.table-list > tbody > tr > td.daychg-cell.text-red-600 {
+    color: rgb(220 38 38);
+  }
+  table.table-list > tbody > tr > td.pnl-cell .justify-end {
+    justify-content: flex-end;
+  }
+  table.table-list > tbody > tr > td.pnl-cell .pnl-icon-up,
+  table.table-list > tbody > tr > td.pnl-cell .pnl-icon-down {
+    display: none;
+  }
+  table.table-list > tbody > tr > td.pnlpercent-cell {
+    grid-area: pct;
+    font-size: 0.75rem;
+    text-align: right;
+  }
+  table.table-list > tbody > tr > td.qty-cell {
+    grid-area: qty;
+    text-align: left;
+  }
+  table.table-list > tbody > tr > td.qty-cell .qty-badges:not(:has(*)) {
+    display: none;
+  }
+  table.table-list > tbody > tr > td.avgprice-cell {
+    grid-area: avg;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  table.table-list > tbody > tr > td.ltp-cell {
+    grid-area: ltp;
+    text-align: right;
+  }
+  table.table-list > tbody > tr > td.daychg-cell {
+    grid-area: day;
+    padding-left: 0.375rem;
+    text-align: right;
+  }
+  table.table-list > tbody > tr > td.invested-cell {
+    grid-area: inv;
+    text-align: left;
+  }
+  table.table-list > tbody > tr > td.current-cell {
+    grid-area: cur;
+    text-align: left;
+  }
+  table.table-list > tbody > tr > td.exchange-cell {
+    grid-area: exc;
+  }
+  table.table-list > tbody > tr > td.product-cell {
+    grid-area: prd;
+  }
+  table.table-list > tbody > tr > td.allocation-cell {
+    grid-area: alo;
+    text-align: right;
+  }
+  table.table-list > tbody > tr > td.actions-cell,
+  table.table-list > tbody > tr > td.action-cell {
+    grid-area: act;
+    text-align: right;
+    padding-top: 0.5rem;
+  }
+  table.table-list > tbody > tr > td.actions-cell .justify-center {
+    justify-content: flex-end;
+  }
+  table.table-list.list-positions > tbody > tr > td.action-cell {
+    padding-top: 0.25rem;
+  }
+
+  /* Small muted labels in front of the numbers. */
+  table.table-list > tbody > tr > td.qty-cell::before { content: "Qty "; }
+  table.table-list > tbody > tr > td.avgprice-cell::before { content: "\00a0\00b7\00a0 Avg "; }
+  table.table-list > tbody > tr > td.ltp-cell::before { content: "LTP "; }
+  table.table-list > tbody > tr > td.invested-cell::before { content: "Invested "; }
+  table.table-list > tbody > tr > td.current-cell::before { content: "Current "; }
+  table.table-list > tbody > tr > td.allocation-cell::before { content: "Allocation "; }
+  table.table-list > tbody > tr > td.qty-cell::before,
+  table.table-list > tbody > tr > td.avgprice-cell::before,
+  table.table-list > tbody > tr > td.ltp-cell::before,
+  table.table-list > tbody > tr > td.invested-cell::before,
+  table.table-list > tbody > tr > td.current-cell::before,
+  table.table-list > tbody > tr > td.allocation-cell::before {
+    color: oklch(var(--muted-foreground));
+  }
+  /* Privacy Mode on a labelled cell ("Qty ••••"): the label stays and the
+     dots follow it, instead of being drawn over it. */
+  html[data-privacy-fields~="qty"] table.table-list > tbody > tr > td.qty-cell[data-pv],
+  html[data-privacy-fields~="avgprice"] table.table-list > tbody > tr > td.avgprice-cell[data-pv],
+  html[data-privacy-fields~="value"] table.table-list > tbody > tr > td.invested-cell[data-pv],
+  html[data-privacy-fields~="value"] table.table-list > tbody > tr > td.current-cell[data-pv] {
+    font-size: 0;
+  }
+  html[data-privacy-fields~="qty"] table.table-list > tbody > tr > td.qty-cell[data-pv] > *,
+  html[data-privacy-fields~="avgprice"] table.table-list > tbody > tr > td.avgprice-cell[data-pv] > *,
+  html[data-privacy-fields~="value"] table.table-list > tbody > tr > td.invested-cell[data-pv] > *,
+  html[data-privacy-fields~="value"] table.table-list > tbody > tr > td.current-cell[data-pv] > * {
+    display: none;
+  }
+  html[data-privacy-fields~="qty"] table.table-list > tbody > tr > td.qty-cell[data-pv]::before,
+  html[data-privacy-fields~="avgprice"] table.table-list > tbody > tr > td.avgprice-cell[data-pv]::before,
+  html[data-privacy-fields~="value"] table.table-list > tbody > tr > td.invested-cell[data-pv]::before,
+  html[data-privacy-fields~="value"] table.table-list > tbody > tr > td.current-cell[data-pv]::before {
+    font-size: 0.75rem;
+    -webkit-text-fill-color: currentColor;
+  }
+  html[data-privacy-fields~="qty"] table.table-list > tbody > tr > td.qty-cell[data-pv]::after,
+  html[data-privacy-fields~="avgprice"] table.table-list > tbody > tr > td.avgprice-cell[data-pv]::after,
+  html[data-privacy-fields~="value"] table.table-list > tbody > tr > td.invested-cell[data-pv]::after,
+  html[data-privacy-fields~="value"] table.table-list > tbody > tr > td.current-cell[data-pv]::after {
+    position: static;
+    display: inline;
+    padding: 0;
+    font-size: 0.75rem;
+  }
+  table.table-list > tbody > tr > td .badge,
+  table.table-list > tbody > tr > td [class*="rounded-full"] {
+    font-size: 0.625rem;
+    line-height: 0.875rem;
+    padding: 0 0.375rem;
+  }
+
+  /* Shown only on an opened row. Holdings: current, exchange, product,
+     allocation, Add/Exit. Positions keep exchange and product on line
+     three and open only the close button. */
+  table.table-list.list-holdings > tbody > tr > td.exchange-cell,
+  table.table-list.list-holdings > tbody > tr > td.product-cell,
+  table.table-list.list-holdings > tbody > tr:not(.row-open) > td.current-cell,
+  table.table-list.list-holdings > tbody > tr:not(.row-open) > td.actions-cell,
+  table.table-list.list-positions > tbody > tr:not(.row-open) > td.exchange-cell,
+  table.table-list.list-positions > tbody > tr:not(.row-open) > td.action-cell {
+    display: none;
+  }
+
+  /* Position group headers (Filters > Grouping): one line, name left and
+     total right. */
+  table.table-cards.table-list > tbody > tr.group-header-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0.5rem 0.75rem;
+    border: 0;
+    border-radius: 0;
+  }
+  table.table-cards.table-list > tbody > tr.group-header-row > td:first-child {
+    flex: 1 1 auto;
+  }
+  table.table-cards.table-list > tbody > tr.group-header-row > td::before {
+    content: none;
+  }
+  table.table-cards.table-list > tbody > tr.group-header-row > td:empty {
+    display: none;
+  }
+
+  /* Summary (.stat-compact): one block, like the broker apps. The first two
+     figures side by side (left and right), every other figure on its own
+     line with its label on the left and value on the right. */
+  .stat-grid.stat-compact {
+    gap: 0;
+    padding: 0.875rem 1rem;
+    border: 1px solid oklch(var(--oa-border));
+    border-radius: 0.75rem;
+    background-color: oklch(var(--card));
+  }
+  .stat-grid.stat-compact > * {
+    padding: 0;
+    gap: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+  }
+  .stat-grid.stat-compact > * > * {
+    padding: 0;
+    gap: 0.125rem;
+  }
+  .stat-grid.stat-compact > :nth-child(2) > * {
+    align-items: flex-end;
+    text-align: right;
+  }
+  .stat-grid.stat-compact > :nth-child(n+3) {
+    grid-column: 1 / -1;
+  }
+  .stat-grid.stat-compact > :nth-child(n+3):not(.hidden) {
+    margin-top: 0.625rem;
+  }
+  .stat-grid.stat-compact > :nth-child(3) {
+    padding-top: 0.625rem;
+    border-top: 1px solid oklch(var(--oa-border));
+  }
+  .stat-grid.stat-compact > :nth-child(3).hidden + * {
+    margin-top: 0.625rem;
+    padding-top: 0.625rem;
+    border-top: 1px solid oklch(var(--oa-border));
+  }
+  .stat-grid.stat-compact > :nth-child(n+3) > * {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .stat-grid.stat-compact .text-muted-foreground.text-sm {
+    font-size: 0.75rem;
+  }
+  .stat-grid.stat-compact .text-2xl,
+  .stat-grid.stat-compact .text-3xl {
+    font-size: 1rem;
+    line-height: 1.5rem;
+    font-weight: 500;
+  }
+  .stat-grid.stat-compact > :nth-child(n+3) .flex.items-center.gap-2 {
+    flex-wrap: nowrap;
+  }
+  .stat-grid.stat-compact #staleRowsNote {
+    flex-basis: 100%;
+  }
+
+  /* Day's P&L / Total P&L cards: value on its own line, badge under it,
+     no arrow icon, so the number never breaks in the middle. */
+  .stat-grid .flex.items-center.gap-2 {
+    flex-wrap: wrap;
+    row-gap: 0.375rem;
+  }
+  .stat-grid [id$="IconUp"],
+  .stat-grid [id$="IconDown"] {
+    display: none;
+  }
+  .stat-grid [id$="PnlText"],
+  .stat-grid [id^="stat"] {
+    white-space: nowrap;
+  }
+  .stat-grid .text-2xl,
+  .stat-grid .text-3xl {
+    font-size: clamp(0.9375rem, 4.6vw, 1.125rem);
+  }
+}
+
+/* iOS Safari zooms the page when a field under 16px gets focus, in portrait
+   and in landscape, so this follows the touch screen rather than the width.
+   The :not() parts only raise specificity above daisyUI's size classes
+   (.select-sm, .textarea-sm). */
+@media (max-width: 767.98px), (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select:not([data-keep-size]),
+  textarea:not([data-keep-size]) {
+    font-size: 16px;
   }
 }
 
@@ -161,526 +813,294 @@
   @apply bg-gradient-to-b from-transparent via-base-100/50 to-base-100;
 }
 
-/* ============================================
-   DARK THEME - TRADING TERMINAL STYLES
-   ============================================ */
-
-/* Custom scrollbar - Dark Terminal */
-[data-theme="dark"] ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-[data-theme="dark"] ::-webkit-scrollbar-track {
-  background: #0d0e12;
-}
-
-[data-theme="dark"] ::-webkit-scrollbar-thumb {
-  background: #1e222d;
-  border-radius: 3px;
-}
-
-[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
-  background: #363a45;
-}
-
-/* Light theme scrollbar */
-[data-theme="light"] ::-webkit-scrollbar {
-  width: 8px;
-}
-
-[data-theme="light"] ::-webkit-scrollbar-track {
-  @apply bg-base-300/50;
-}
-
-[data-theme="light"] ::-webkit-scrollbar-thumb {
-  @apply bg-base-content/30 rounded;
-}
-
-[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
-  @apply bg-base-content/50;
-}
-
-/* Terminal Grid Background */
-[data-theme="dark"] body {
-  background-color: #0d0e12;
-  background-image:
-    linear-gradient(rgba(30, 34, 45, 0.3) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(30, 34, 45, 0.3) 1px, transparent 1px);
-  background-size: 24px 24px;
-  background-position: -1px -1px;
-}
-
-/* Subtle noise texture overlay for depth */
-[data-theme="dark"] body::before {
-  content: '';
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  opacity: 0.015;
-  z-index: 9999;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-}
-
-/* Cards - Terminal Panel Style */
-[data-theme="dark"] .card {
-  background: linear-gradient(180deg, #161922 0%, #12141a 100%);
-  border: 1px solid #1e222d;
-  box-shadow:
-    0 0 0 1px rgba(30, 34, 45, 0.5),
-    0 4px 24px rgba(0, 0, 0, 0.4),
-    inset 0 1px 0 rgba(255, 255, 255, 0.02);
-}
-
-[data-theme="dark"] .card:hover {
-  transform: translateY(-1px);
-  border-color: #363a45;
-  box-shadow:
-    0 0 0 1px rgba(54, 58, 69, 0.8),
-    0 8px 32px rgba(0, 0, 0, 0.5),
-    inset 0 1px 0 rgba(255, 255, 255, 0.03);
-}
-
-/* Card header accent line */
-[data-theme="dark"] .card-title::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 3px;
-  height: 100%;
-  background: linear-gradient(180deg, #00d4ff 0%, #00d4ff80 100%);
-  border-radius: 0 2px 2px 0;
-}
-
-[data-theme="dark"] .card-title {
+/* Privacy Mode - masks sensitive values before a screenshot.
+   `data-privacy-fields` on <html> is the server-configured set of
+   categories (Admin > Platform Settings) currently set to hide - each
+   checkbox takes effect the moment it's saved, no separate on/off switch.
+   LTP is deliberately never tagged with data-pv anywhere.
+   A masked value shows a fixed "••••" whatever its size, so the number of
+   digits can't be guessed. The real text stays in the page, painted
+   transparent, so live updates keep working underneath; the dots are drawn
+   on top in the element's own colour and alignment. */
+html[data-privacy-fields~="account"] [data-pv="account"],
+html[data-privacy-fields~="qty"] [data-pv="qty"],
+html[data-privacy-fields~="avgprice"] [data-pv="avgprice"],
+html[data-privacy-fields~="pnl"] [data-pv="pnl"],
+html[data-privacy-fields~="value"] [data-pv="value"] {
   position: relative;
-  padding-left: 12px;
+  -webkit-text-fill-color: transparent;
+  user-select: none;
+}
+html[data-privacy-fields~="account"] [data-pv="account"] *,
+html[data-privacy-fields~="qty"] [data-pv="qty"] *,
+html[data-privacy-fields~="avgprice"] [data-pv="avgprice"] *,
+html[data-privacy-fields~="pnl"] [data-pv="pnl"] *,
+html[data-privacy-fields~="value"] [data-pv="value"] * {
+  visibility: hidden;
+}
+html[data-privacy-fields~="account"] [data-pv="account"]::after,
+html[data-privacy-fields~="qty"] [data-pv="qty"]::after,
+html[data-privacy-fields~="avgprice"] [data-pv="avgprice"]::after,
+html[data-privacy-fields~="pnl"] [data-pv="pnl"]::after,
+html[data-privacy-fields~="value"] [data-pv="value"]::after {
+  content: "\2022\2022\2022\2022";
+  position: absolute;
+  inset: 0;
+  padding: inherit;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  text-align: inherit;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+  overflow: hidden;
+  visibility: visible;
+  -webkit-text-fill-color: currentColor;
 }
 
-/* Navbar - Terminal Header */
-[data-theme="dark"] .navbar {
-  background: linear-gradient(180deg, #12141a 0%, #0d0e12 100%);
-  border-bottom: 1px solid #1e222d;
-  box-shadow: 0 2px 16px rgba(0, 0, 0, 0.3);
+/* Inline values (spans, badges) get one fixed width too, so the space the
+   hidden number would take can't give its length away either. Table cells
+   and blocks already take their width from the layout. */
+html[data-privacy-fields~="account"] span[data-pv="account"],
+html[data-privacy-fields~="qty"] span[data-pv="qty"],
+html[data-privacy-fields~="avgprice"] span[data-pv="avgprice"],
+html[data-privacy-fields~="pnl"] span[data-pv="pnl"],
+html[data-privacy-fields~="value"] span[data-pv="value"],
+html[data-privacy-fields~="account"] small[data-pv="account"],
+html[data-privacy-fields~="qty"] small[data-pv="qty"],
+html[data-privacy-fields~="avgprice"] small[data-pv="avgprice"],
+html[data-privacy-fields~="pnl"] small[data-pv="pnl"],
+html[data-privacy-fields~="value"] small[data-pv="value"] {
+  display: inline-block;
+  width: 2.4em;
+  overflow: hidden;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+html[data-privacy-fields~="account"] [data-pv="account"].w-fit,
+html[data-privacy-fields~="qty"] [data-pv="qty"].w-fit,
+html[data-privacy-fields~="avgprice"] [data-pv="avgprice"].w-fit,
+html[data-privacy-fields~="pnl"] [data-pv="pnl"].w-fit,
+html[data-privacy-fields~="value"] [data-pv="value"].w-fit {
+  width: 4.5em;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
-/* Sidebar - Terminal Drawer */
-[data-theme="dark"] .drawer-side .menu {
-  background: linear-gradient(180deg, #0d0e12 0%, #0a0a0c 100%);
-  border-right: 1px solid #1e222d;
+/* ---- Page toolbar (Holdings, Positions): Option B of the 20 Dec design ---- */
+.page-toolbar .toolbar-context {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 0.8125rem;
+  color: oklch(var(--muted-foreground));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-
-[data-theme="dark"] .menu li > a:hover,
-[data-theme="dark"] .menu li > button:hover {
-  background: rgba(0, 212, 255, 0.08);
-  border-left: 2px solid #00d4ff;
+.page-toolbar .toolbar-context b {
+  font-weight: 500;
+  color: oklch(var(--foreground));
 }
-
-[data-theme="dark"] .menu li > a.active,
-[data-theme="dark"] .menu li > button.active {
-  background: rgba(0, 212, 255, 0.12);
-  border-left: 2px solid #00d4ff;
-  color: #00d4ff;
+.page-toolbar .toolbar-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.375rem;
+  height: 2.375rem;
+  border-radius: 0.625rem;
+  cursor: pointer;
+  flex: none;
 }
-
-/* Buttons - Terminal Style */
-[data-theme="dark"] .btn-primary {
-  background: linear-gradient(180deg, #00d4ff 0%, #00b8e6 100%);
-  border: none;
-  box-shadow:
-    0 0 20px rgba(0, 212, 255, 0.2),
-    inset 0 1px 0 rgba(255, 255, 255, 0.2);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+.page-toolbar .toolbar-icon:hover {
+  background: oklch(var(--muted));
 }
-
-[data-theme="dark"] .btn-primary:hover {
-  background: linear-gradient(180deg, #33ddff 0%, #00d4ff 100%);
-  box-shadow:
-    0 0 30px rgba(0, 212, 255, 0.35),
-    inset 0 1px 0 rgba(255, 255, 255, 0.25);
+@media (min-width: 768px) {
+  /* Phone-only toolbar pieces stay hidden (these classes set display above). */
+  .page-toolbar .toolbar-context,
+  .page-toolbar .toolbar-icon.md\:hidden,
+  .page-toolbar .toolbar-cancel {
+    display: none;
+  }
+  .page-toolbar .toolbar-icon {
+    width: auto;
+    height: 2.25rem;
+    min-width: 2.25rem;
+    padding: 0 0.625rem;
+    gap: 0.5rem;
+    border-radius: 0.5rem;
+    white-space: nowrap;
+  }
+  .page-toolbar .toolbar-badge {
+    position: static;
+  }
 }
-
-[data-theme="dark"] .btn-ghost {
-  color: #b2b5be;
+.page-toolbar .toolbar-badge {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.1875rem;
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.25rem;
+  border-radius: 9999px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1rem;
+  text-align: center;
 }
-
-[data-theme="dark"] .btn-ghost:hover {
-  background: rgba(0, 212, 255, 0.08);
-  color: #00d4ff;
+.page-toolbar .toolbar-badge.hidden {
+  display: none;
 }
-
-[data-theme="dark"] .btn-outline {
-  border-color: #1e222d;
-  color: #b2b5be;
-}
-
-[data-theme="dark"] .btn-outline:hover {
-  border-color: #00d4ff;
-  background: rgba(0, 212, 255, 0.1);
-  color: #00d4ff;
-}
-
-/* Form Inputs - Terminal Style */
-[data-theme="dark"] .input,
-[data-theme="dark"] .select,
-[data-theme="dark"] .textarea {
-  background: #0d0e12;
-  border: 1px solid #1e222d;
-  color: #e8eaed;
-  font-family: 'JetBrains Mono', monospace;
-}
-
-[data-theme="dark"] .input:focus,
-[data-theme="dark"] .select:focus,
-[data-theme="dark"] .textarea:focus {
-  border-color: #00d4ff;
-  box-shadow: 0 0 0 2px rgba(0, 212, 255, 0.15);
-  outline: none;
-}
-
-[data-theme="dark"] .input::placeholder {
-  color: #6b7280;
-}
-
-/* Select dropdown text */
-[data-theme="dark"] .select option {
-  background: #12141a;
-  color: #e8eaed;
-}
-
-/* Labels */
-[data-theme="dark"] label,
-[data-theme="dark"] .label,
-[data-theme="dark"] .label-text {
-  color: #b2b5be;
-}
-
-[data-theme="dark"] .label-text-alt {
-  color: #787b86;
-}
-
-/* Form control text */
-[data-theme="dark"] .form-control {
-  color: #e8eaed;
-}
-
-/* Radio and Checkbox labels */
-[data-theme="dark"] .radio + span,
-[data-theme="dark"] .checkbox + span {
-  color: #d1d4dc;
-}
-
-/* Radio buttons */
-[data-theme="dark"] .radio {
-  border-color: #363a45;
-}
-
-[data-theme="dark"] .radio:checked {
-  border-color: #00d4ff;
-  background-color: #00d4ff;
-}
-
-/* Tables - Terminal Data Grid */
-[data-theme="dark"] .table {
-  font-family: 'JetBrains Mono', monospace;
+.page-toolbar .toolbar-cancel {
+  align-items: center;
+  height: 2.375rem;
+  padding: 0 0.375rem;
   font-size: 0.875rem;
+  color: oklch(var(--muted-foreground));
 }
-
-[data-theme="dark"] .table thead {
-  background: #0d0e12;
-  border-bottom: 1px solid #1e222d;
-}
-
-[data-theme="dark"] .table thead th {
-  color: #787b86;
-  font-weight: 500;
-  text-transform: uppercase;
-  font-size: 0.75rem;
-  letter-spacing: 0.05em;
-  padding: 12px 16px;
-}
-
-[data-theme="dark"] .table tbody tr {
-  border-bottom: 1px solid rgba(30, 34, 45, 0.5);
-  transition: background 0.15s ease;
-}
-
-[data-theme="dark"] .table tbody tr:hover {
-  background: rgba(0, 212, 255, 0.04);
-}
-
-[data-theme="dark"] .table tbody td {
-  padding: 12px 16px;
-  color: #b2b5be;
-}
-
-/* Stats - Terminal Metrics */
-[data-theme="dark"] .stats {
-  background: linear-gradient(180deg, #161922 0%, #12141a 100%);
-  border: 1px solid #1e222d;
-  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.3);
-}
-
-[data-theme="dark"] .stat {
-  border-color: #1e222d;
-}
-
-[data-theme="dark"] .stat-title {
-  color: #787b86;
-  font-size: 0.75rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-[data-theme="dark"] .stat-value {
-  font-family: 'JetBrains Mono', monospace;
-  color: #d1d4dc;
-}
-
-/* Badges - Terminal Labels */
-[data-theme="dark"] .badge {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.7rem;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-}
-
-[data-theme="dark"] .badge-success {
-  background: rgba(38, 166, 154, 0.15);
-  border: 1px solid rgba(38, 166, 154, 0.3);
-  color: #26a69a;
-}
-
-[data-theme="dark"] .badge-error {
-  background: rgba(239, 83, 80, 0.15);
-  border: 1px solid rgba(239, 83, 80, 0.3);
-  color: #ef5350;
-}
-
-[data-theme="dark"] .badge-warning {
-  background: rgba(255, 152, 0, 0.15);
-  border: 1px solid rgba(255, 152, 0, 0.3);
-  color: #ff9800;
-}
-
-[data-theme="dark"] .badge-info {
-  background: rgba(33, 150, 243, 0.15);
-  border: 1px solid rgba(33, 150, 243, 0.3);
-  color: #2196f3;
-}
-
-[data-theme="dark"] .badge-primary {
-  background: rgba(0, 212, 255, 0.15);
-  border: 1px solid rgba(0, 212, 255, 0.3);
-  color: #00d4ff;
-}
-
-/* Alerts - Terminal Notifications */
-[data-theme="dark"] .alert {
-  font-family: 'JetBrains Mono', monospace;
-  border: 1px solid;
-}
-
-[data-theme="dark"] .alert-success {
-  background: rgba(38, 166, 154, 0.1);
-  border-color: rgba(38, 166, 154, 0.3);
-  color: #26a69a;
-}
-
-[data-theme="dark"] .alert-error {
-  background: rgba(239, 83, 80, 0.1);
-  border-color: rgba(239, 83, 80, 0.3);
-  color: #ef5350;
-}
-
-[data-theme="dark"] .alert-warning {
-  background: rgba(255, 152, 0, 0.1);
-  border-color: rgba(255, 152, 0, 0.3);
-  color: #ff9800;
-}
-
-[data-theme="dark"] .alert-info {
-  background: rgba(33, 150, 243, 0.1);
-  border-color: rgba(33, 150, 243, 0.3);
-  color: #2196f3;
-}
-
-/* Dropdown - Terminal Menu */
-[data-theme="dark"] .dropdown-content {
-  background: #12141a;
-  border: 1px solid #1e222d;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
-}
-
-[data-theme="dark"] .dropdown-content li > a:hover,
-[data-theme="dark"] .dropdown-content li > button:hover {
-  background: rgba(0, 212, 255, 0.08);
-}
-
-/* Modal - Terminal Dialog */
-[data-theme="dark"] .modal-box {
-  background: linear-gradient(180deg, #161922 0%, #12141a 100%);
-  border: 1px solid #1e222d;
-  box-shadow: 0 16px 64px rgba(0, 0, 0, 0.6);
-}
-
-[data-theme="dark"] .modal-backdrop {
-  background: rgba(10, 10, 12, 0.85);
-  backdrop-filter: blur(4px);
-}
-
-/* Tabs - Terminal Navigation */
-[data-theme="dark"] .tabs-boxed {
-  background: #0d0e12;
-  border: 1px solid #1e222d;
-}
-
-[data-theme="dark"] .tab {
-  color: #787b86;
-}
-
-[data-theme="dark"] .tab:hover {
-  color: #b2b5be;
-}
-
-[data-theme="dark"] .tab-active {
-  background: rgba(0, 212, 255, 0.1) !important;
-  color: #00d4ff !important;
-  border-bottom: 2px solid #00d4ff;
-}
-
-/* Progress - Terminal Loading */
-[data-theme="dark"] .progress {
-  background: #1e222d;
-}
-
-[data-theme="dark"] .progress-primary::-webkit-progress-value {
-  background: linear-gradient(90deg, #00d4ff, #00b8e6);
-}
-
-/* Tooltip - Terminal Hint */
-[data-theme="dark"] .tooltip::before {
-  background: #161922;
-  border: 1px solid #1e222d;
-  color: #d1d4dc;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.75rem;
-}
-
-/* Footer - Terminal Footer */
-[data-theme="dark"] footer {
-  background: #0d0e12;
-  border-top: 1px solid #1e222d;
-}
-
-/* Trading-specific styles */
-[data-theme="dark"] .profit-text {
-  color: #26a69a;
-  text-shadow: 0 0 8px rgba(38, 166, 154, 0.3);
-}
-
-[data-theme="dark"] .loss-text {
-  color: #ef5350;
-  text-shadow: 0 0 8px rgba(239, 83, 80, 0.3);
-}
-
-[data-theme="dark"] .profit-bg {
-  background: rgba(38, 166, 154, 0.1);
-  border-left: 3px solid #26a69a;
-}
-
-[data-theme="dark"] .loss-bg {
-  background: rgba(239, 83, 80, 0.1);
-  border-left: 3px solid #ef5350;
-}
-
-/* Live indicator pulse */
-[data-theme="dark"] .live-indicator {
-  position: relative;
-}
-
-[data-theme="dark"] .live-indicator::before {
-  content: '';
-  position: absolute;
-  width: 8px;
-  height: 8px;
-  background: #26a69a;
-  border-radius: 50%;
-  animation: pulse-live 2s ease-in-out infinite;
-}
-
-@keyframes pulse-live {
-  0%, 100% {
-    opacity: 1;
-    box-shadow: 0 0 0 0 rgba(38, 166, 154, 0.5);
+@media (max-width: 767.98px) {
+  .page-toolbar.searching .toolbar-lead,
+  .page-toolbar.searching > .toolbar-icon,
+  .page-toolbar.searching .toolbar-more {
+    display: none;
   }
-  50% {
-    opacity: 0.8;
-    box-shadow: 0 0 0 8px rgba(38, 166, 154, 0);
+  .page-toolbar.searching .toolbar-search {
+    display: block;
+    flex: 1 1 auto;
+  }
+  .page-toolbar.searching .toolbar-cancel {
+    display: inline-flex;
   }
 }
 
-/* Account card enhancements for dark theme */
-[data-theme="dark"] .account-card {
-  background: linear-gradient(180deg, #161922 0%, #12141a 100%);
-  border: 1px solid #1e222d;
+/* ---- Phone summary card ---- */
+.summary-card {
+  border: 1px solid oklch(var(--oa-border));
+  border-radius: 0.875rem;
+  padding: 0.875rem 1rem;
 }
-
-[data-theme="dark"] .account-card.primary {
-  border-color: #00d4ff;
-  box-shadow: 0 0 20px rgba(0, 212, 255, 0.1);
+.summary-card hr {
+  border: 0;
+  border-top: 1px solid oklch(var(--oa-border));
+  margin: 0.75rem 0 0.5rem;
 }
-
-[data-theme="dark"] .account-card:hover {
-  border-color: #363a45;
+.summary-card .summary-label {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  color: oklch(var(--muted-foreground));
 }
-
-/* Monospace data display */
-[data-theme="dark"] .data-mono {
-  font-family: 'JetBrains Mono', monospace;
+.summary-card .summary-row .summary-label {
+  font-size: 0.8125rem;
+}
+.summary-card .summary-big {
+  margin-top: 0.125rem;
+  font-size: 1.0625rem;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
+}
+.summary-card .summary-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.1875rem 0;
+}
+.summary-card .summary-row.hidden {
+  display: none;
+}
+.summary-card .summary-val {
+  font-size: 0.9375rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.summary-card .summary-val small {
+  margin-left: 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 400;
 }
 
-/* Divider styling */
-[data-theme="dark"] .divider::before,
-[data-theme="dark"] .divider::after {
-  background: #1e222d;
+/* ---- Missing-close warning: triangle + popover (tap on phones, hover on desktop) ---- */
+.stale-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.stale-wrap.hidden {
+  display: none;
+}
+.stale-btn {
+  display: inline-flex;
+  color: #d97706;
+  cursor: pointer;
+}
+.stale-btn svg {
+  width: 0.9375rem;
+  height: 0.9375rem;
+}
+.stale-pop {
+  display: none;
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  left: -4.5rem;
+  z-index: 40;
+  width: 16rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: 0.625rem;
+  background: #18181b;
+  color: #fafafa;
+  font-size: 0.78rem;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.2);
+}
+[data-theme="dark"] .stale-pop {
+  background: #f4f4f5;
+  color: #18181b;
+}
+.stale-wrap.open .stale-pop {
+  display: block;
+}
+@media (hover: hover) and (min-width: 768px) {
+  .stale-wrap:hover .stale-pop {
+    display: block;
+  }
+}
+.row-warn {
+  display: inline-flex;
+  vertical-align: -2px;
+  margin-right: 0.25rem;
+  color: #d97706;
+}
+.row-warn svg {
+  width: 0.8125rem;
+  height: 0.8125rem;
 }
 
-/* Checkbox and Toggle */
-[data-theme="dark"] .checkbox:checked,
-[data-theme="dark"] .toggle:checked {
-  background-color: #00d4ff;
-  border-color: #00d4ff;
+/* ---- Filter & sort sheet ---- */
+.sheet-box .sheet-grab {
+  width: 2.5rem;
+  height: 0.25rem;
+  margin: -0.25rem auto 0.875rem;
+  border-radius: 9999px;
+  background: oklch(var(--muted-foreground) / 0.35);
+}
+.sheet-box .sheet-sec {
+  margin-top: 1.125rem;
+}
+.sheet-box .sheet-title {
+  margin-bottom: 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: oklch(var(--muted-foreground));
 }
 
-/* Hero section for dark theme */
-[data-theme="dark"] .hero {
-  background: linear-gradient(180deg, #0d0e12 0%, #12141a 100%);
-}
-
-/* Skeleton loading for dark theme */
-[data-theme="dark"] .skeleton {
-  background: linear-gradient(90deg, #1e222d 25%, #363a45 50%, #1e222d 75%);
-  background-size: 200% 100%;
-  animation: skeleton-loading 1.5s infinite;
-}
-
-@keyframes skeleton-loading {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
-}
-
-/* Link hover effect for dark theme */
-[data-theme="dark"] .link-primary {
-  color: #00d4ff;
-}
-
-[data-theme="dark"] .link-primary:hover {
-  text-shadow: 0 0 8px rgba(0, 212, 255, 0.4);
-}

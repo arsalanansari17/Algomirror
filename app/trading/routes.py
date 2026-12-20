@@ -8,6 +8,13 @@ from app.utils.option_chain import OptionChainManager
 from app.utils.websocket_manager import ProfessionalWebSocketManager
 from app.utils.background_service import option_chain_service
 from app.utils.session_manager import session_manager
+from app.utils.rate_limiter import api_rate_limit, heavy_rate_limit, limiter
+from app.utils.pnl_curve import compute_combined_pnl
+from app.utils import holding_price, holding_tags, pnl_revalue
+from app.utils.position_cost_basis import apply_cost_basis, has_carry_forward_valuation
+from app.utils.pnl_history_combined import compute_combined_pnl_history, compute_combined_strategy_legs
+from app.utils.pnl_analysis_combined import compute_combined_pnl_analysis
+from app.utils.tradebook_combined import compute_combined_tradebook
 from datetime import datetime
 import json
 import time
@@ -46,27 +53,51 @@ def fetch_broker_data_parallel(accounts, api_method, app):
         return list(executor.map(fetch_one, accounts))
 
 
-def get_selected_accounts():
-    """Get accounts to display based on user selection"""
-    selected_account_id = request.args.get('account')
-    
-    if selected_account_id:
+def get_selected_account_ids():
+    """Return the ?account= query param(s) as a list of ints (repeated
+    params, e.g. ?account=1&account=2, select an arbitrary subset).
+    Empty list means no explicit selection -> all active accounts."""
+    ids = []
+    for raw in request.args.getlist('account'):
         try:
-            # Convert to integer for database query
-            account_id = int(selected_account_id)
-            # Single account view
-            account = TradingAccount.query.filter_by(
-                id=account_id, 
-                user_id=current_user.id,
-                is_active=True
-            ).first()
-            return [account] if account else []
-        except (ValueError, TypeError):
-            # Invalid account ID, return all accounts
-            return current_user.get_active_accounts()
+            ids.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    return ids
+
+
+def get_selected_accounts():
+    """Get accounts to display based on user selection. No ?account= params
+    -> all active accounts; one or more -> exactly that subset."""
+    selected_ids = get_selected_account_ids()
+
+    if selected_ids:
+        return TradingAccount.query.filter(
+            TradingAccount.id.in_(selected_ids),
+            TradingAccount.user_id == current_user.id,
+            TradingAccount.is_active == True,
+        ).all()
     else:
-        # Multi-account view
+        # No selection - all active accounts
         return current_user.get_active_accounts()
+
+def get_pnl_accounts():
+    """Accounts for the P&L pages: the active ones plus the archive accounts
+    (config ARCHIVE_ACCOUNTS: retired, INACTIVE, ledger on a read-only OpenAlgo
+    archive). Live pages use get_selected_accounts(), so an archive's frozen
+    holdings/positions never show there. Honors the same ?account= selection."""
+    names = current_app.config.get('ARCHIVE_ACCOUNTS') or []
+    query = TradingAccount.query.filter(TradingAccount.user_id == current_user.id)
+    if names:
+        query = query.filter(db.or_(TradingAccount.is_active == True,
+                                    TradingAccount.account_name.in_(names)))
+    else:
+        query = query.filter(TradingAccount.is_active == True)
+    selected_ids = get_selected_account_ids()
+    if selected_ids:
+        query = query.filter(TradingAccount.id.in_(selected_ids))
+    return query.order_by(TradingAccount.id).all()
+
 
 @trading_bp.route('/funds')
 @login_required
@@ -146,7 +177,7 @@ def funds():
 
     return render_template('trading/funds.html',
                          funds_data=funds_data,
-                         single_account=len(accounts) == 1,
+                         selected_account_ids=get_selected_account_ids(),
                          accounts=current_user.get_active_accounts())
 
 @trading_bp.route('/orderbook')
@@ -185,7 +216,7 @@ def orderbook():
     return render_template('trading/orderbook.html',
                          orderbook_data=orderbook_data,
                          statistics=statistics,
-                         single_account=len(accounts) == 1,
+                         selected_account_ids=get_selected_account_ids(),
                          accounts=current_user.get_active_accounts())
 
 @trading_bp.route('/tradebook')
@@ -209,75 +240,166 @@ def tradebook():
                 # Show the timestamp/filltime exactly as returned by OpenAlgo (no formatting)
 
             tradebook_data.extend(trades)
-    
-    # Calculate total P&L
-    total_pnl = 0
-    for trade in tradebook_data:
-        try:
-            # Calculate P&L based on action
-            quantity = float(trade.get('quantity', 0))
-            avg_price = float(trade.get('average_price', 0))
-            trade_value = float(trade.get('trade_value', 0))
-            
-            if trade.get('action') == 'SELL':
-                total_pnl += trade_value
-            else:
-                total_pnl -= trade_value
-        except (ValueError, TypeError):
-            pass
-    
+
     return render_template('trading/tradebook.html',
                          tradebook_data=tradebook_data,
-                         total_pnl=total_pnl,
-                         single_account=len(accounts) == 1,
+                         selected_account_ids=get_selected_account_ids(),
                          accounts=current_user.get_active_accounts())
+
+def _position_is_open(position):
+    """True only for positions with a non-zero net quantity.
+
+    Brokers keep returning squared-off positions with quantity 0 for the
+    rest of the trading day; those are closed and should not be shown.
+    """
+    try:
+        return float(position.get('quantity', 0)) != 0
+    except (ValueError, TypeError):
+        return False
+
+def backfill_missing_ltp(positions_list, account):
+    """Some brokers' positionbook API doesn't return a live LTP at all
+    (e.g. Kotak - the field is just 0 for every position from that
+    account, confirmed by reading broker/kotak/mapping/order_data.py
+    upstream), so Value/PnL% would otherwise be computed off a zero
+    price. Batch-fetch a real quote for just the affected symbols -
+    same multiquotes pattern the Holdings page already uses for Day's
+    P&L below. Best-effort: a quote failure just leaves ltp at
+    whatever the broker originally reported (usually 0).
+
+    Includes closed (quantity == 0) legs too, not just open ones - a
+    squared-off position's current LTP isn't needed for its own P&L
+    (already realized), but is still worth showing for reference, same
+    as OpenAlgo's real Positions page would for a broker that reports
+    LTP natively (Zerodha). Originally gated to qty != 0 only, since
+    that's all this function's own P&L-derivation caller needed at the
+    time - loosened once the gap was flagged as a real display gap in
+    its own right."""
+    missing = [
+        p for p in positions_list
+        if not float(p.get('ltp', 0) or 0)
+    ]
+    if not missing:
+        return
+    try:
+        client = ExtendedOpenAlgoAPI(api_key=account.get_api_key(), host=account.host_url)
+        symbols = [{'symbol': p.get('symbol'), 'exchange': p.get('exchange')} for p in missing]
+        mq = client.multiquotes(symbols=symbols)
+        if not mq or mq.get('status') != 'success':
+            return
+        ltp_by_key = {}
+        for item in mq.get('results', []) or []:
+            data = item.get('data') or {}
+            ltp = data.get('ltp')
+            if ltp:
+                ltp_by_key[(item.get('symbol'), item.get('exchange'))] = float(ltp)
+        for p in missing:
+            ltp = ltp_by_key.get((p.get('symbol'), p.get('exchange')))
+            if ltp:
+                p['ltp'] = ltp
+                # OpenAlgo's Kotak mapping reports pnl 0.0 (not absent) for an
+                # open row it had no price for; enrich_positions must
+                # recompute that placeholder now that there is a price.
+                p['_ltp_backfilled'] = True
+    except Exception as e:
+        current_app.logger.warning(f'Could not backfill missing LTP for account {account.id}: {e}')
+
+def correct_carried_cost_basis(positions_list, account):
+    """Kotak reports a carried-over leg's previous settlement price as its
+    average (upstream marketcalls/openalgo#2061), which made Avg Price,
+    P&L and P&L % wrong for a position held from yesterday. OpenAlgo flags
+    such rows (average_price_basis = carry_forward_valuation) and its
+    strategy book holds the real entry average, so a flagged row is
+    replaced from /api/v1/pnl/attribution - only when the book fully
+    explains it (app/utils/position_cost_basis.py). Best-effort: any
+    failure leaves the broker's numbers, still flagged."""
+    if not has_carry_forward_valuation(positions_list):
+        return
+    try:
+        client = ExtendedOpenAlgoAPI(api_key=account.get_api_key(), host=account.host_url)
+        resp = client.strategy_attribution('positions')
+        if resp.get('status') != 'success':
+            current_app.logger.warning(
+                f'Strategy attribution unavailable for account {account.id}: {resp.get("message")}')
+            return
+        rows = (resp.get('data') or {}).get('rows') or []
+        fixed = apply_cost_basis(positions_list, rows)
+        if fixed:
+            current_app.logger.info(
+                f'Account {account.id}: {fixed} carried position(s) show the strategy book average')
+    except Exception as e:
+        current_app.logger.warning(f'Could not correct carried cost basis for account {account.id}: {e}')
+
+def enrich_positions(positions_list, account):
+    """Add account info and calculate metrics for positions"""
+    for position in positions_list:
+        position['account_name'] = account.account_name
+        position['account_id'] = account.id
+        position['broker'] = account.broker_name
+        try:
+            qty = float(position.get('quantity', 0))
+            avg_price = float(position.get('average_price', 0))
+            ltp = float(position.get('ltp', 0))
+            raw_pnl = position.get('pnl')
+            backfilled = position.pop('_ltp_backfilled', False)
+            if backfilled and not float(raw_pnl or 0):
+                raw_pnl = None
+            if raw_pnl is None and qty != 0 and avg_price != 0 and ltp != 0:
+                # Some brokers (Kotak) never return a pnl for positions at
+                # all - confirmed in broker/kotak/mapping/order_data.py
+                # upstream, whose transform_positions_data has no 'pnl'
+                # key (Zerodha's does, straight from Kite). Derive it
+                # ourselves from qty/avg_price and the (possibly
+                # quote-backfilled) ltp instead of silently reading as 0.
+                raw_pnl = (ltp - avg_price) * qty
+                position['pnl'] = round(raw_pnl, 2)
+            pnl = float(raw_pnl or 0)
+            position['is_closed'] = (qty == 0)
+            if qty != 0 and avg_price != 0:
+                notional = abs(qty * avg_price)
+                position['invested_value'] = notional
+                position['current_value'] = abs(qty * ltp)
+                # Divide by absolute notional (not signed qty*avg_price) so the
+                # sign always matches the currency P&L - for a short leg,
+                # (ltp - avg_price) / avg_price is a price-change % that runs
+                # opposite to the actual (profitable-when-price-falls) return.
+                position['pnl_percentage'] = (pnl / notional * 100) if notional else 0
+        except (ValueError, TypeError):
+            position['is_closed'] = False
+            position['invested_value'] = 0
+            position['current_value'] = 0
+            position['pnl_percentage'] = 0
+
+
+def prepare_positions(pos_list, account):
+    """Shared by the Positions page and the dashboard P&L, so both show the
+    same per-position numbers (LTP backfill, derived Kotak P&L, carried
+    cost basis)."""
+    backfill_missing_ltp(pos_list, account)
+    correct_carried_cost_basis(pos_list, account)
+    enrich_positions(pos_list, account)
+
+
 
 @trading_bp.route('/positions')
 @login_required
 def positions():
     accounts = get_selected_accounts()
     positions_data = []
+    stale_accounts = []
 
     # Fetch positions from all accounts in parallel
     app = current_app._get_current_object()
     results = fetch_broker_data_parallel(accounts, 'positionbook', app)
 
-    def _position_is_open(position):
-        """True only for positions with a non-zero net quantity.
-
-        Brokers keep returning squared-off positions with quantity 0 for the
-        rest of the trading day; those are closed and should not be shown.
-        """
-        try:
-            return float(position.get('quantity', 0)) != 0
-        except (ValueError, TypeError):
-            return False
-
-    def enrich_positions(positions_list, account):
-        """Add account info and calculate metrics for positions"""
-        for position in positions_list:
-            position['account_name'] = account.account_name
-            position['account_id'] = account.id
-            position['broker'] = account.broker_name
-            try:
-                qty = float(position.get('quantity', 0))
-                avg_price = float(position.get('average_price', 0))
-                ltp = float(position.get('ltp', 0))
-                if qty != 0 and avg_price != 0:
-                    position['invested_value'] = abs(qty * avg_price)
-                    position['current_value'] = abs(qty * ltp)
-                    position['pnl_percentage'] = ((ltp - avg_price) / avg_price * 100) if avg_price else 0
-            except (ValueError, TypeError):
-                position['invested_value'] = 0
-                position['current_value'] = 0
-                position['pnl_percentage'] = 0
-
     for account, response in results:
         if response and response.get('status') == 'success':
             pos_list = response.get('data', [])
-            enrich_positions(pos_list, account)
-            # Show only open positions; hide squared-off (quantity 0) rows
-            positions_data.extend([p for p in pos_list if _position_is_open(p)])
+            prepare_positions(pos_list, account)
+            # Keep squared-off (quantity 0) rows too - shown dimmed/"Closed" in
+            # the template - so today's realized P&L from a closed position
+            # doesn't just disappear from the page and from Total P&L below.
+            positions_data.extend(pos_list)
 
             # Update cache (store full list so cache stays complete)
             account.last_positions_data = pos_list
@@ -289,21 +411,311 @@ def positions():
         elif account.last_positions_data:
             # Use cached data if API fails
             pos_list = account.last_positions_data
-            enrich_positions(pos_list, account)
-            positions_data.extend([p for p in pos_list if _position_is_open(p)])
-    
-    # Calculate totals
+            prepare_positions(pos_list, account)
+            positions_data.extend(pos_list)
+            # The broker call failed: these are the last saved rows, not live
+            # ones, so say so on the page instead of passing them off as current.
+            stale_accounts.append(account.account_name)
+
+    # Calculate totals. Long/Short/Open counts (not Invested/Current Value)
+    # since summing abs(qty * avg_price) across mixed long+short option legs
+    # conflates sold-premium credits with bought-premium debits into a
+    # number that doesn't track Total P&L in any intuitive way - matches
+    # OpenAlgo's own Positions page, which doesn't show Invested/Current either.
+    # Total P&L sums every row (open + closed) so a squared-off position's
+    # realized P&L is still reflected; Open/Long/Short counts only count
+    # positions that are still actually open.
     total_pnl = sum(float(p.get('pnl', 0)) for p in positions_data)
-    total_invested = sum(float(p.get('invested_value', 0)) for p in positions_data)
-    total_current = sum(float(p.get('current_value', 0)) for p in positions_data)
-    
+    open_positions = [p for p in positions_data if _position_is_open(p)]
+    long_count = sum(1 for p in open_positions if float(p.get('quantity', 0) or 0) > 0)
+    short_count = sum(1 for p in open_positions if float(p.get('quantity', 0) or 0) < 0)
+
     return render_template('trading/positions.html',
                          positions_data=positions_data,
                          total_pnl=total_pnl,
-                         total_invested=total_invested,
-                         total_current=total_current,
-                         single_account=len(accounts) == 1,
+                         stale_accounts=stale_accounts,
+                         open_count=len(open_positions),
+                         long_count=long_count,
+                         short_count=short_count,
+                         selected_account_ids=get_selected_account_ids(),
                          accounts=current_user.get_active_accounts())
+
+
+@trading_bp.route('/pnl-curve')
+@login_required
+def pnl_curve_page():
+    """Intraday combined P&L curve page - see app/utils/pnl_curve.py for
+    the computation and /api/pnl-combined for the data this page fetches."""
+    accounts = current_user.get_active_accounts()
+    return render_template('trading/pnl_curve.html', accounts=accounts)
+
+
+@trading_bp.route('/api/pnl-combined')
+@login_required
+# Own explicit, more conservative limit rather than the shared
+# heavy_rate_limit() (100/min default) - each hit here fans out into a full
+# tradebook + positionbook + per-symbol 1-minute-candle fetch across every
+# active account, so its real cost per call is much higher than the other
+# "heavy" endpoints that decorator is meant for.
+@limiter.limit("20 per minute")
+def pnl_combined():
+    """Combined intraday mark-to-market P&L curve across every active
+    account, computed live from each account's tradebook/positionbook/1m
+    candles (see app/utils/pnl_curve.py). Nothing here is persisted -
+    intraday only, rebuilt fresh on every call."""
+    accounts = current_user.get_active_accounts()
+    if not accounts:
+        return jsonify({'status': 'error', 'message': 'No active trading accounts configured'}), 400
+
+    try:
+        basis = 'm2m' if request.args.get('basis') == 'm2m' else 'pnl'
+        data = compute_combined_pnl(accounts, basis)
+    except Exception as e:
+        current_app.logger.exception(f'Error computing combined intraday P&L: {e}')
+        return jsonify({'status': 'error', 'message': 'Failed to compute combined P&L'}), 500
+
+    return jsonify({'status': 'success', 'data': data})
+
+
+@trading_bp.route('/pnl-history')
+@login_required
+def pnl_history_page():
+    """Retired: the P&L History page was merged into P&L Analysis (as
+    OpenAlgo's was). Kept as a redirect so bookmarks keep working, with the
+    ?account= selection carried over. The /api/pnl-history-combined data
+    endpoint below is unchanged."""
+    return redirect(url_for('trading.pnl_analysis_page', account=request.args.getlist('account')))
+
+
+@trading_bp.route('/api/pnl-history-combined')
+@login_required
+@limiter.limit("20 per minute")
+def pnl_history_combined():
+    """Realized P&L for a date range, merged across every selected
+    account (see get_selected_accounts() above - the same ?account=
+    selection Funds/Orderbook/Tradebook/Positions/Holdings already use).
+    Each account's own OpenAlgo instance does the FIFO matching; this only
+    fetches and merges (app/utils/pnl_history_combined.py) - nothing here
+    is persisted, matching that endpoint's own compute-on-read design."""
+    accounts = get_pnl_accounts()
+    if not accounts:
+        return jsonify({'status': 'error', 'message': 'No active trading accounts configured'}), 400
+
+    start_date = request.args.get('start_date')
+    end_date = request.args.get('end_date')
+    if not start_date or not end_date:
+        return jsonify({'status': 'error', 'message': 'start_date and end_date are required'}), 400
+    symbol = request.args.get('symbol') or None
+    segment = request.args.get('segment') or None
+    strategy = request.args.get('strategy') or None
+
+    try:
+        data = compute_combined_pnl_history(accounts, start_date, end_date, symbol, segment, strategy)
+    except Exception as e:
+        current_app.logger.exception(f'Error computing combined P&L history: {e}')
+        return jsonify({'status': 'error', 'message': 'Failed to compute combined P&L history'}), 500
+
+    return jsonify({'status': 'success', 'data': data})
+
+
+@trading_bp.route('/pnl-analysis')
+@login_required
+def pnl_analysis_page():
+    """P&L Analysis page - a thin shell like pnl_history_page() above. The
+    data comes from /trading/api/pnl-analysis, and the page's own JS runs
+    OpenAlgo's P&L model (static/js/vendor/pnl-model.js) on it."""
+    accounts = get_pnl_accounts()
+    return render_template(
+        'trading/pnl_analysis.html',
+        accounts=accounts,
+        selected_account_ids=get_selected_account_ids(),
+    )
+
+
+@trading_bp.route('/api/pnl-analysis')
+@login_required
+@limiter.limit("20 per minute")
+def pnl_analysis():
+    """Closed lots, open positions and (Equity) the daily curve for a date
+    range, merged across every selected account - see
+    app/utils/pnl_analysis_combined.py. Nothing is persisted."""
+    accounts = get_pnl_accounts()
+    if not accounts:
+        return jsonify({'status': 'error', 'message': 'No active trading accounts configured'}), 400
+
+    start_date = request.args.get('start_date')
+    end_date = request.args.get('end_date')
+    if not start_date or not end_date:
+        return jsonify({'status': 'error', 'message': 'start_date and end_date are required'}), 400
+    segment = request.args.get('segment') or None
+    symbol_contains = request.args.get('symbol_contains') or None
+
+    try:
+        # Open holdings are valued with the Holdings page's price chain, so the two
+        # pages give one unrealized figure (app/utils/pnl_revalue.py).
+        source_account = pnl_revalue.pick_source_account(
+            current_user.get_active_accounts(), current_app.config.get('QUOTE_SOURCE_HOST'))
+        data = compute_combined_pnl_analysis(
+            accounts, start_date, end_date, segment, symbol_contains,
+            price_of_factory=lambda keys: pnl_revalue.build_price_of(keys, source_account))
+    except Exception as e:
+        current_app.logger.exception(f'Error computing combined P&L analysis: {e}')
+        return jsonify({'status': 'error', 'message': 'Failed to compute combined P&L analysis'}), 500
+
+    return jsonify({'status': 'success', 'data': data})
+
+
+@trading_bp.route('/api/pnl-history-import', methods=['POST'])
+@login_required
+@limiter.limit("20 per minute")
+def pnl_history_import():
+    """Backfill one account's ledger from an exported tradebook CSV -
+    proxies to that account's own POST /api/v1/pnl/import. Import is
+    inherently single-account (unlike every other endpoint here, which
+    merges across whatever's selected) since a CSV only ever belongs to
+    one broker session."""
+    account_id = request.form.get('account_id', type=int)
+    if not account_id:
+        return jsonify({'status': 'error', 'message': 'account_id is required'}), 400
+
+    account = TradingAccount.query.filter_by(
+        id=account_id, user_id=current_user.id, is_active=True
+    ).first()
+    if not account:
+        return jsonify({'status': 'error', 'message': 'Account not found'}), 404
+
+    upload = request.files.get('file')
+    if not upload:
+        return jsonify({'status': 'error', 'message': 'file is required'}), 400
+
+    try:
+        client = ExtendedOpenAlgoAPI(api_key=account.get_api_key(), host=account.host_url)
+        result = client.import_pnl_csv(upload.read(), upload.filename)
+    except Exception as e:
+        current_app.logger.exception(f'Error importing P&L CSV for account {account_id}: {e}')
+        return jsonify({'status': 'error', 'message': 'Failed to import CSV'}), 500
+
+    status_code = 200 if result.get('status') == 'success' else 400
+    return jsonify(result), status_code
+
+
+@trading_bp.route('/api/strategy-legs-combined')
+@login_required
+@limiter.limit("20 per minute")
+def strategy_legs_combined():
+    """Every currently-tracked strategy leg, merged across every selected
+    account (app/utils/pnl_history_combined.py::compute_combined_strategy_legs)
+    - "holdings, per strategy", already computed server-side by each
+    account's own strategy book, not derived from pnl_history/the FIFO
+    ledger at all. Not date-ranged, unlike pnl-history-combined above."""
+    accounts = get_selected_accounts()
+    if not accounts:
+        return jsonify({'status': 'error', 'message': 'No active trading accounts configured'}), 400
+
+    strategy = request.args.get('strategy') or None
+
+    try:
+        data = compute_combined_strategy_legs(accounts, strategy)
+    except Exception as e:
+        current_app.logger.exception(f'Error computing combined strategy legs: {e}')
+        return jsonify({'status': 'error', 'message': 'Failed to compute strategy legs'}), 500
+
+    return jsonify({'status': 'success', 'data': data})
+
+
+@trading_bp.route('/api/set-trade-strategy', methods=['PATCH'])
+@login_required
+@limiter.limit("20 per minute")
+def set_trade_strategy():
+    """Manual strategy-tag fallback for one historical trade row - proxies
+    to one account's own PATCH /api/v1/pnl/trades/<id>/strategy. Like CSV
+    import, this is inherently single-account: a trade row's id only means
+    something within the one account's own tradebook.db."""
+    payload = request.get_json(silent=True) or {}
+    account_id = payload.get('account_id')
+    trade_id = payload.get('trade_id')
+    strategy = (payload.get('strategy') or '').strip()
+
+    if not account_id or not trade_id or not strategy:
+        return jsonify({'status': 'error', 'message': 'account_id, trade_id and strategy are required'}), 400
+
+    account = TradingAccount.query.filter_by(
+        id=account_id, user_id=current_user.id, is_active=True
+    ).first()
+    if not account:
+        return jsonify({'status': 'error', 'message': 'Account not found'}), 404
+
+    try:
+        client = ExtendedOpenAlgoAPI(api_key=account.get_api_key(), host=account.host_url)
+        result = client.set_trade_strategy(trade_id, strategy)
+    except Exception as e:
+        current_app.logger.exception(f'Error setting strategy tag for account {account_id}: {e}')
+        return jsonify({'status': 'error', 'message': 'Failed to save strategy tag'}), 500
+
+    status_code = 200 if result.get('status') == 'success' else 400
+    return jsonify(result), status_code
+
+
+@trading_bp.route('/api/tradebook-combined')
+@login_required
+@limiter.limit("20 per minute")
+def tradebook_combined():
+    """Trade Book data for the currently selected accounts, live-today by
+    default or historical when a real date range is given - see
+    app/utils/tradebook_combined.py for the isHistorical switch this
+    mirrors from OpenAlgo's own TradeBook.tsx. Backs both the historical
+    filter row and the blue trade-count heat map on the Trade Book page;
+    the page's default (untouched) view still renders server-side via the
+    existing /tradebook route above, unchanged."""
+    accounts = get_selected_accounts()
+    if not accounts:
+        return jsonify({'status': 'error', 'message': 'No active trading accounts configured'}), 400
+
+    start_date = request.args.get('start_date')
+    end_date = request.args.get('end_date')
+    symbol = request.args.get('symbol') or None
+    segment = request.args.get('segment') or None
+
+    try:
+        data = compute_combined_tradebook(accounts, start_date, end_date, symbol, segment)
+    except Exception as e:
+        current_app.logger.exception(f'Error computing combined tradebook: {e}')
+        return jsonify({'status': 'error', 'message': 'Failed to fetch trades'}), 500
+
+    return jsonify({'status': 'success', 'data': data})
+
+
+def cash_by_account(funds_results, market_is_open=True):
+    """{account_id: cash} for Allocation. Cash is OpenAlgo's funds `availablecash`
+    (for Kotak that is the opening cash balance, which does not drop when a position
+    is opened; pledged `collateral` is left out, it is the held shares themselves).
+
+    A failed call, or a zero outside market hours (a logged-out Kotak answers success
+    with zeros overnight, as it does for holdings), uses the account's last saved
+    funds; a good reply is saved for that. Else 0.
+    """
+    out = {}
+    for account, response in funds_results:
+        cached = account.last_funds_data if isinstance(account.last_funds_data, dict) else {}
+        cash = None
+        if response and response.get('status') == 'success':
+            try:
+                cash = max(float((response.get('data') or {}).get('availablecash', 0) or 0), 0.0)
+            except (TypeError, ValueError):
+                cash = None
+            if cash == 0 and not market_is_open:
+                cash = None
+            if cash is not None:
+                # last_data_update is left alone: the Funds page uses it for its own cache.
+                account.last_funds_data = {**cached, **(response.get('data') or {})}
+        if cash is None:
+            try:
+                cash = max(float(cached.get('availablecash', 0) or 0), 0.0)
+            except (TypeError, ValueError):
+                cash = 0.0
+        out[account.id] = cash
+    return out
+
 
 @trading_bp.route('/holdings')
 @login_required
@@ -311,20 +723,226 @@ def holdings():
     accounts = get_selected_accounts()
     holdings_data = []
 
-    # Fetch holdings from all accounts in parallel
+    # Fetch holdings from all accounts in parallel; funds alongside (for the cash
+    # part of Allocation), so the page does not wait for one after the other.
     app = current_app._get_current_object()
-    results = fetch_broker_data_parallel(accounts, 'holdings', app)
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        funds_future = pool.submit(fetch_broker_data_parallel, accounts, 'funds', app)
+        results = fetch_broker_data_parallel(accounts, 'holdings', app)
+        try:
+            # Funds only feed Allocation: never let a slow call hold the page up.
+            funds_results = funds_future.result(timeout=8)
+        except Exception as e:
+            current_app.logger.warning(f'Could not fetch funds for allocation: {e}')
+            funds_results = [(a, None) for a in accounts]
+    account_cash = cash_by_account(funds_results, holding_price.market_open(holding_price.ist_now()))
+
+    def enrich_holdings(holding_list, account):
+        """Add account info and per-row Invested/Current value (using total
+        quantity - free + T1 + pledged, since pledged/T1 shares are still
+        part of what you own and what you paid for them).
+
+        Also overwrites the broker's own 'pnl'/'pnlpercent' fields with
+        values derived from these same invested/current numbers, rather
+        than trusting the broker's separately-computed figures. The broker
+        computes its pnl using its own internal LTP snapshot, at whatever
+        instant that was, while 'current' here uses the LTP this request's
+        own multiquotes() call just fetched - two different snapshots of a
+        continuously-moving price. In a live market these will essentially
+        never agree by more than a few rupees, and the gap compounds
+        visibly once summed across a whole portfolio (confirmed live:
+        broker-pnl total off by ~2,344 from current-invested on an ~11L
+        portfolio) - exactly the kind of "the totals don't add up"
+        inconsistency a user will visually cross-check and notice. Deriving
+        pnl here instead guarantees Current - Invested == P&L by
+        construction, everywhere this row's data is displayed, at the cost
+        of no longer matching the broker's own dashboard to the last paisa
+        in a fast-moving market (it never really did anyway)."""
+        for holding in holding_list:
+            holding['account_name'] = account.account_name
+            holding['account_id'] = account.id
+            holding['broker'] = account.broker_name
+            try:
+                free_qty = float(holding.get('quantity', 0) or 0)
+                t1_qty = float(holding.get('t1_quantity', 0) or 0)
+                pledged_qty = float(holding.get('pledged_quantity', 0) or 0)
+                total_qty = free_qty + t1_qty + pledged_qty
+                avg_price = float(holding.get('average_price', 0) or 0)
+                ltp = float(holding.get('ltp', 0) or 0) or avg_price
+                holding['total_qty'] = total_qty
+                holding['invested'] = total_qty * avg_price
+                holding['current'] = total_qty * ltp
+                holding['pnl'] = holding['current'] - holding['invested']
+                holding['pnlpercent'] = (holding['pnl'] / holding['invested'] * 100) if holding['invested'] else 0
+            except (ValueError, TypeError):
+                holding['total_qty'] = holding.get('quantity', 0)
+                holding['invested'] = 0
+                holding['current'] = 0
+                holding['pnl'] = 0
+                holding['pnlpercent'] = 0
+
+    # Previous close is market-level (identical across brokers), so take it
+    # from ONE designated account's quotes for every holding. Needed because
+    # an account on a free broker key may have no market-data permission, so its own
+    # multiquotes call is rejected and its holdings would get no Day Chg %.
+    # Per-account quotes remain the fallback if the source is unavailable.
+    prev_close_source = {}
+    source_quotes = {}
+    now_ist = holding_price.ist_now()
+    source_host = (current_app.config.get('QUOTE_SOURCE_HOST') or '').lower()
+    if source_host:
+        source_account = next(
+            (a for a in current_user.get_active_accounts()
+             if source_host in (a.host_url or '').lower()), None)
+        wanted = {}
+        for account, response in results:
+            if response and response.get('status') == 'success':
+                hl = (response.get('data') or {}).get('holdings', []) or []
+            elif account.last_holdings_data and isinstance(account.last_holdings_data, dict):
+                hl = account.last_holdings_data.get('holdings', []) or []
+            else:
+                hl = []
+            for h in hl:
+                if h.get('symbol') and h.get('exchange'):
+                    wanted[(h['symbol'], h['exchange'])] = {'symbol': h['symbol'], 'exchange': h['exchange']}
+        if source_account and wanted:
+            try:
+                client = ExtendedOpenAlgoAPI(api_key=source_account.get_api_key(), host=source_account.host_url)
+                mq = client.multiquotes(symbols=list(wanted.values()))
+                if mq and mq.get('status') == 'success':
+                    for item in mq.get('results', []) or []:
+                        data = item.get('data') or {}
+                        key = (item.get('symbol'), item.get('exchange'))
+                        pc = data.get('prev_close')
+                        if pc:
+                            prev_close_source[key] = float(pc)
+                        source_quotes[key] = {'ltp': data.get('ltp'), 'prev_close': pc}
+            except Exception as e:
+                current_app.logger.warning(f'Could not fetch prev_close from source account {source_account.id}: {e}')
+
+    # Every held symbol, whichever account holds it, for the one stored-close query.
+    held_keys = set()
+    for account, response in results:
+        if response and response.get('status') == 'success':
+            hl = (response.get('data') or {}).get('holdings', []) or []
+        elif account.last_holdings_data and isinstance(account.last_holdings_data, dict):
+            hl = account.last_holdings_data.get('holdings', []) or []
+        else:
+            hl = []
+        for h in hl:
+            if h.get('symbol') and h.get('exchange'):
+                held_keys.add((h['symbol'], h['exchange']))
+    store_closes = holding_price.latest_closes(held_keys, now_ist)
+
+    def apply_market_prices(holding_list):
+        """Price every row from market-level sources (see utils/holding_price):
+        a price belongs to the market, not to the account, so an account with no
+        live broker behind it (a free broker key, a read-only archive) cannot leave a
+        stale LTP on its rows. Rows that end up with a live or stored-close price
+        get their day_change here; the rest keep the per-account path below and
+        are marked stale. price_source / price_asof / price_stale are set on
+        every row (they travel into last_holdings_data, so a fallback row must
+        not keep an old label)."""
+        for h in holding_list:
+            key = (h.get('symbol'), h.get('exchange'))
+            p = holding_price.pick_price(
+                h.get('ltp'), source_quotes.get(key), store_closes.get(key), now_ist)
+            if p['ltp']:
+                h['ltp'] = p['ltp']
+            h['price_source'] = p['source']
+            h['price_asof'] = p['asof']
+            h['price_stale'] = p['stale']
+            if p['stale']:
+                h.pop('day_change', None)  # a cached row may still carry an old one
+            if p['source'] in ('live', 'close'):
+                # A stale price has no trustworthy previous close (a store behind by a
+                # day would report an older day's move as today's): no Day's P&L for it.
+                if p['prev_close'] and not p['stale']:
+                    h['day_change'] = p['ltp'] - p['prev_close']
+                else:
+                    h.pop('day_change', None)
+
+    # In the session a stale row (source quote missing) may still take a day change
+    # from its own account's live quote; outside it, a stale row has none (Kotak's
+    # weekend quote reports prev_close == LTP).
+    market_now = holding_price.market_open(now_ist)
+
+    def attach_day_change(holding_list, account):
+        """Day's P&L needs a previous close, which the holdings API doesn't
+        return - fetch it in one batched multiquotes call per account
+        (page-load only, no continuous polling/websocket like OpenAlgo's
+        React frontend uses) and merge day_change (ltp - prev_close) back
+        onto each holding. Best-effort: quote failures just leave holdings
+        without day_change, and the Day's P&L card is omitted entirely.
+
+        Same call also backfills a missing/zero ltp (some brokers, e.g.
+        Kotak, never return one in the holdings API itself - confirmed by
+        reading broker/kotak/mapping/order_data.py upstream, whose
+        transform_holdings_data never sets an 'ltp' key) so
+        enrich_holdings() below computes Current value/allocation off a
+        real price instead of silently falling back to average_price."""
+        # Rows priced from the market-level chain already have ltp and day_change.
+        # A stale row only gets its LTP backfilled here, never a day_change: on a
+        # weekend Kotak's quote reports prev_close == LTP, which showed DELHIVERY at
+        # 0.00% when its real move was unknown. It shows "-" and stays out of Day's P&L.
+        holding_list = [h for h in holding_list if h.get('price_source') not in ('live', 'close')]
+        if not holding_list:
+            return
+        try:
+            client = ExtendedOpenAlgoAPI(api_key=account.get_api_key(), host=account.host_url)
+            symbols = [{'symbol': h.get('symbol'), 'exchange': h.get('exchange')} for h in holding_list]
+            mq = client.multiquotes(symbols=symbols)
+            if not mq or mq.get('status') != 'success':
+                # This account's own quotes are unavailable (e.g. free Kite
+                # key) - still derive day_change from the source account's
+                # prev_close using whatever ltp the holdings API gave.
+                for h in holding_list:
+                    src_pc = prev_close_source.get((h.get('symbol'), h.get('exchange')))
+                    ltp = float(h.get('ltp', 0) or 0)
+                    if src_pc and ltp and (not h.get('price_stale') or market_now):
+                        h['day_change'] = ltp - src_pc
+                return
+            quote_by_key = {}
+            for item in mq.get('results', []) or []:
+                data = item.get('data') or {}
+                quote_by_key[(item.get('symbol'), item.get('exchange'))] = data
+            for h in holding_list:
+                quote = quote_by_key.get((h.get('symbol'), h.get('exchange')))
+                if not quote:
+                    continue
+                if not float(h.get('ltp', 0) or 0):
+                    quote_ltp = quote.get('ltp')
+                    if quote_ltp:
+                        h['ltp'] = float(quote_ltp)
+                prev_close = prev_close_source.get((h.get('symbol'), h.get('exchange'))) or quote.get('prev_close')
+                if prev_close and (not h.get('price_stale') or market_now):
+                    ltp = float(h.get('ltp', 0) or 0) or float(h.get('average_price', 0) or 0)
+                    h['day_change'] = ltp - float(prev_close)
+        except Exception as e:
+            current_app.logger.warning(f'Could not fetch day-change quotes for account {account.id}: {e}')
+
+    # Book tags saved with each account's cached holdings, read BEFORE the loop
+    # below overwrites last_holdings_data with a fresh fetch: an account whose
+    # OpenAlgo is down (its VM is only up part of the day) keeps its last known tags.
+    saved_book_tags = {}
+    for account, _ in results:
+        cached = account.last_holdings_data if isinstance(account.last_holdings_data, dict) else {}
+        saved_book_tags[account.id] = holding_tags.tags_from_json(cached.get('_book_tags'))
 
     for account, response in results:
+        if holding_price.empty_reply_to_ignore(response, account.last_holdings_data, now_ist):
+            # A logged-out broker answers success with nothing: keep the last real
+            # holdings (and so the tags and filter chips) instead of wiping them.
+            current_app.logger.warning(
+                f'Account {account.id}: empty holdings reply outside market hours ignored, using the cache')
+            response = None
         if response and response.get('status') == 'success':
             data = response.get('data', {})
             holding_list = data.get('holdings', [])
-
-            for holding in holding_list:
-                holding['account_name'] = account.account_name
-                holding['account_id'] = account.id
-                holding['broker'] = account.broker_name
-
+            apply_market_prices(holding_list)
+            attach_day_change(holding_list, account)
+            enrich_holdings(holding_list, account)
             holdings_data.extend(holding_list)
 
             # Update cache
@@ -337,39 +955,310 @@ def holdings():
         elif account.last_holdings_data:
             data = account.last_holdings_data
             holding_list = data.get('holdings', []) if isinstance(data, dict) else []
-            for holding in holding_list:
-                holding['account_name'] = account.account_name
-                holding['account_id'] = account.id
-                holding['broker'] = account.broker_name
+            apply_market_prices(holding_list)
+            attach_day_change(holding_list, account)
+            enrich_holdings(holding_list, account)
             holdings_data.extend(holding_list)
-    
-    # Calculate statistics
-    statistics = {
-        'totalholdingvalue': sum(float(h.get('quantity', 0)) * float(h.get('ltp', 0)) for h in holdings_data if h.get('ltp')),
-        'totalinvvalue': 0,  # Will be calculated from holdings
-        'totalprofitandloss': sum(float(h.get('pnl', 0)) for h in holdings_data),
-        'totalpnlpercentage': 0
-    }
-    
-    # Calculate total investment value and percentage
+
+    # Strategy tags come from OpenAlgo's strategy book: its attribution joins each
+    # account's holdings with the book (built from the strategy tag on every order),
+    # so a stopped-out and re-bought stock keeps its tag. An account whose call fails
+    # keeps its last known tags. See app/utils/holding_tags.py.
+    attribution = holding_tags.fetch_attribution([
+        (account.id, account.get_api_key(), account.host_url) for account, _ in results
+    ])
+    book_tags = {}
+    for account, _ in results:
+        rows = attribution.get(account.id)
+        if rows is not None:
+            book_tags[account.id] = holding_tags.tag_map(rows)
+            cached = account.last_holdings_data if isinstance(account.last_holdings_data, dict) else {}
+            account.last_holdings_data = {**cached, '_book_tags': holding_tags.tags_to_json(book_tags[account.id])}
+        else:
+            book_tags[account.id] = saved_book_tags.get(account.id, {})
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
     for holding in holdings_data:
-        try:
-            pnl = float(holding.get('pnl', 0))
-            pnl_percent = float(holding.get('pnlpercent', 0))
-            if pnl_percent != 0:
-                inv_value = abs(pnl / (pnl_percent / 100))
-                statistics['totalinvvalue'] += inv_value
-        except (ValueError, TypeError, ZeroDivisionError):
-            pass
-    
-    if statistics['totalinvvalue'] > 0:
-        statistics['totalpnlpercentage'] = (statistics['totalprofitandloss'] / statistics['totalinvvalue']) * 100
-    
+        # A row from an account's cached holdings can carry tag fields saved with it
+        # (manual labels before 2026-12-17): only the book decides.
+        for key in ('strategy', 'strategy_detail', 'strategy_source'):
+            holding.pop(key, None)
+        hit = book_tags.get(holding.get('account_id'), {}).get((holding.get('symbol'), holding.get('exchange')))
+        if hit:
+            holding['strategy'] = hit[0]
+            if hit[1]:
+                holding['strategy_detail'] = hit[1]
+    strategy_names = {h['strategy'] for h in holdings_data if h.get('strategy')}
+
+    # Calculate statistics from the per-row invested/current/pnl values set in
+    # enrich_holdings() above - all three derived from the same LTP snapshot,
+    # so this total is guaranteed self-consistent (totalprofitandloss ==
+    # totalholdingvalue - totalinvvalue by construction, not by coincidence).
+    total_invvalue = sum(h.get('invested', 0) for h in holdings_data)
+    total_holdingvalue = sum(h.get('current', 0) for h in holdings_data)
+    total_pnl = sum(float(h.get('pnl', 0) or 0) for h in holdings_data)
+    statistics = {
+        'totalholdingvalue': total_holdingvalue,
+        'totalinvvalue': total_invvalue,
+        'totalprofitandloss': total_pnl,
+        'totalpnlpercentage': (total_pnl / total_invvalue * 100) if total_invvalue > 0 else 0,
+    }
+
+    # Allocation % per holding: share of the accounts' whole capital, holdings at
+    # current value plus every shown account's cash (matches the default
+    # Allocation Basis on the page; the page recomputes it for the other basis).
+    total_cash = sum(account_cash.values())
+    statistics['totalcash'] = total_cash
+    capital = total_holdingvalue + total_cash
+    for holding in holdings_data:
+        holding['allocation'] = (holding.get('current', 0) / capital * 100) if capital > 0 else 0
+
+    # Day's P&L: weight each holding's day_change (per-share) by its total
+    # quantity, then derive prev_close value back out (ltp - day_change)
+    # rather than storing it separately - same aggregation OpenAlgo's own
+    # calculateLiveStats() uses. Holdings without a day_change (quote fetch
+    # failed for that account) are excluded rather than treated as zero.
+    day_change_items = [h for h in holdings_data if 'day_change' in h]
+    for holding in holdings_data:
+        if 'day_change' in holding:
+            ltp = float(holding.get('ltp', 0) or 0) or float(holding.get('average_price', 0) or 0)
+            prev_close = ltp - holding['day_change']
+            holding['day_change_percent'] = (holding['day_change'] / prev_close * 100) if prev_close else 0
+            # Per-row contribution to the aggregate Day's P&L stat, so the
+            # frontend can recompute that stat over whatever subset of rows
+            # is currently visible (filtered and/or merged) instead of only
+            # ever showing the unfiltered, all-holdings total.
+            holding['day_pnl_value'] = holding['day_change'] * holding.get('total_qty', 0)
+            holding['day_prevclose_value'] = prev_close * holding.get('total_qty', 0)
+    if day_change_items:
+        total_day_pnl = sum(h['day_change'] * h.get('total_qty', 0) for h in day_change_items)
+        total_prev_close_value = sum(
+            ((float(h.get('ltp', 0) or 0) or float(h.get('average_price', 0) or 0)) - h['day_change'])
+            * h.get('total_qty', 0)
+            for h in day_change_items
+        )
+        statistics['totaldaypnl'] = total_day_pnl
+        statistics['totaldaypnlpercentage'] = (
+            (total_day_pnl / total_prev_close_value * 100) if total_prev_close_value > 0 else 0
+        )
+
     return render_template('trading/holdings.html',
                          holdings_data=holdings_data,
                          statistics=statistics,
-                         single_account=len(accounts) == 1,
-                         accounts=current_user.get_active_accounts())
+                         account_cash=account_cash,
+                         selected_account_ids=get_selected_account_ids(),
+                         accounts=current_user.get_active_accounts(),
+                         strategy_names=sorted(strategy_names))
+
+
+@trading_bp.route('/holdings/order', methods=['POST'])
+@login_required
+@api_rate_limit()
+def place_holding_order():
+    """Place a manual BUY (Add) or SELL (Exit) order against a single
+    holding - the Actions column on the Holdings page. Product defaults to
+    CNC since a holding is by definition a delivery position, but stays
+    editable (matching OpenAlgo's own PlaceOrderDialog) in case the user
+    wants to exit intraday (MIS) instead."""
+    payload = request.get_json(silent=True) or {}
+    account_id = payload.get('account_id')
+    symbol = (payload.get('symbol') or '').strip()
+    exchange = (payload.get('exchange') or '').strip()
+    action = (payload.get('action') or '').strip().upper()
+    product = (payload.get('product') or 'CNC').strip().upper()
+    price_type = (payload.get('price_type') or 'MARKET').strip().upper()
+    quantity = payload.get('quantity')
+    price = payload.get('price')
+    trigger_price = payload.get('trigger_price')
+    # The Positions page's row buttons reuse this route; their orders keep the
+    # tag the old one-tap close used (Exit) or get their own (Add).
+    strategy_tag = {
+        'positions_exit': 'AlgoMirror Manual Close',
+        'positions_add': 'AlgoMirror Positions',
+    }.get(payload.get('source'), 'AlgoMirror Holdings')
+
+    if not all([account_id, symbol, exchange, action]):
+        return jsonify({'status': 'error', 'message': 'Missing account_id/symbol/exchange/action'}), 400
+    if action not in ('BUY', 'SELL'):
+        return jsonify({'status': 'error', 'message': 'action must be BUY or SELL'}), 400
+    try:
+        quantity = int(float(quantity))
+    except (TypeError, ValueError):
+        return jsonify({'status': 'error', 'message': 'Invalid quantity'}), 400
+    if quantity <= 0:
+        return jsonify({'status': 'error', 'message': 'Quantity must be greater than 0'}), 400
+    if price_type in ('LIMIT', 'SL') and not price:
+        return jsonify({'status': 'error', 'message': 'Price is required for this order type'}), 400
+    if price_type in ('SL', 'SL-M') and not trigger_price:
+        return jsonify({'status': 'error', 'message': 'Trigger price is required for this order type'}), 400
+
+    account = TradingAccount.query.filter_by(
+        id=account_id, user_id=current_user.id, is_active=True
+    ).first()
+    if not account:
+        return jsonify({'status': 'error', 'message': 'Account not found'}), 404
+
+    kwargs = {}
+    if price:
+        kwargs['price'] = price
+    if trigger_price:
+        kwargs['trigger_price'] = trigger_price
+
+    try:
+        client = ExtendedOpenAlgoAPI(api_key=account.get_api_key(), host=account.host_url)
+        response = client.placeorder(
+            strategy=strategy_tag,
+            symbol=symbol,
+            action=action,
+            exchange=exchange,
+            price_type=price_type,
+            product=product,
+            quantity=str(quantity),
+            **kwargs,
+        )
+        if response and response.get('status') == 'success':
+            return jsonify({
+                'status': 'success',
+                'message': f'{action.title()} order placed for {symbol}',
+                'orderid': response.get('orderid'),
+            })
+        return jsonify({
+            'status': 'error',
+            'message': (response or {}).get('message', 'Failed to place order'),
+        }), 400
+    except Exception as e:
+        current_app.logger.error(f'Error placing {action} order for {symbol} on account {account_id}: {e}')
+        return jsonify({'status': 'error', 'message': str(e)}), 500
+
+
+def _find_open_position(client, symbol, exchange, product):
+    """Look up the live net quantity for one symbol/exchange/product from
+    the account's current positionbook. Returns None if not found/open."""
+    pos_response = client.positionbook()
+    if not pos_response or pos_response.get('status') != 'success':
+        return None
+    for p in pos_response.get('data', []) or []:
+        if p.get('symbol') == symbol and p.get('exchange') == exchange and p.get('product') == product:
+            try:
+                qty = float(p.get('quantity', 0) or 0)
+            except (ValueError, TypeError):
+                return None
+            return qty if qty != 0 else None
+    return None
+
+
+def _close_via_smart_order(client, symbol, exchange, product, quantity):
+    """Flatten a position by routing a placesmartorder targeting position_size=0."""
+    action = 'SELL' if quantity > 0 else 'BUY'
+    return client.placesmartorder(
+        strategy='AlgoMirror Manual Close',
+        symbol=symbol,
+        action=action,
+        exchange=exchange,
+        product=product,
+        quantity=abs(quantity),
+        position_size=0,
+    )
+
+
+@trading_bp.route('/close-position', methods=['POST'])
+@login_required
+@api_rate_limit()
+def close_position():
+    """Close a single open position by routing an opposite market order
+    (via placesmartorder position_size=0) through the owning account."""
+    payload = request.get_json(silent=True) or {}
+    account_id = payload.get('account_id')
+    symbol = payload.get('symbol')
+    exchange = payload.get('exchange')
+    product = payload.get('product')
+
+    if not all([account_id, symbol, exchange, product]):
+        return jsonify({'status': 'error', 'message': 'Missing account_id/symbol/exchange/product'}), 400
+
+    account = TradingAccount.query.filter_by(
+        id=account_id, user_id=current_user.id, is_active=True
+    ).first()
+    if not account:
+        return jsonify({'status': 'error', 'message': 'Account not found'}), 404
+
+    try:
+        client = ExtendedOpenAlgoAPI(api_key=account.get_api_key(), host=account.host_url)
+        current_qty = _find_open_position(client, symbol, exchange, product)
+        if current_qty is None:
+            return jsonify({'status': 'info', 'message': f'{symbol} has no open position to close'})
+
+        response = _close_via_smart_order(client, symbol, exchange, product, current_qty)
+        if response and response.get('status') == 'success':
+            return jsonify({
+                'status': 'success',
+                'message': f'Close order placed for {symbol}',
+                'orderid': response.get('orderid'),
+            })
+        return jsonify({
+            'status': 'error',
+            'message': (response or {}).get('message', 'Failed to place close order'),
+        }), 400
+    except Exception as e:
+        current_app.logger.error(f'Error closing position {symbol} for account {account_id}: {e}')
+        return jsonify({'status': 'error', 'message': str(e)}), 500
+
+
+@trading_bp.route('/close-all-positions', methods=['POST'])
+@login_required
+@api_rate_limit()
+def close_all_open_positions():
+    """Close every open position for the account(s) currently in view on the
+    Positions page (respects the same ?account= filter as the page itself)."""
+    accounts = get_selected_accounts()
+    if not accounts:
+        return jsonify({'status': 'error', 'message': 'No accounts to close positions for'}), 404
+
+    results = []
+    for account in accounts:
+        try:
+            client = ExtendedOpenAlgoAPI(api_key=account.get_api_key(), host=account.host_url)
+            pos_response = client.positionbook()
+            if not pos_response or pos_response.get('status') != 'success':
+                continue
+            for p in pos_response.get('data', []) or []:
+                try:
+                    qty = float(p.get('quantity', 0) or 0)
+                except (ValueError, TypeError):
+                    continue
+                if qty == 0:
+                    continue
+                symbol = p.get('symbol')
+                try:
+                    resp = _close_via_smart_order(client, symbol, p.get('exchange'), p.get('product'), qty)
+                    ok = bool(resp and resp.get('status') == 'success')
+                    results.append({
+                        'account': account.account_name,
+                        'symbol': symbol,
+                        'status': 'success' if ok else 'error',
+                        'message': '' if ok else (resp or {}).get('message', 'Failed to place close order'),
+                    })
+                except Exception as e:
+                    results.append({
+                        'account': account.account_name,
+                        'symbol': symbol,
+                        'status': 'error',
+                        'message': str(e),
+                    })
+        except Exception as e:
+            current_app.logger.error(f'Error closing positions for account {account.id}: {e}')
+
+    if not results:
+        return jsonify({'status': 'info', 'message': 'No open positions to close'})
+
+    failed = [r for r in results if r['status'] == 'error']
+    return jsonify({
+        'status': 'success' if not failed else 'partial',
+        'message': f'Closed {len(results) - len(failed)} of {len(results)} position(s)',
+        'results': results,
+    })
 
 
 # Option Chain Management Routes

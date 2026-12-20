@@ -1,86 +1,166 @@
 {% extends "layout.html" %}
 {% from 'macros/account_badge.html' import account_badge, account_dot, get_account_badge_color %}
+{% from 'macros/account_filter.html' import account_filter %}
+{% from 'macros/ui.html' import button, badge, card, card_header, card_title, card_description, card_content %}
+{% from 'macros/icons.html' import trending_up, trending_down %}
 
-{% block title %}Trade Book - AlgoMirror{% endblock %}
+{% block title %}Trade Book - SkyShieldEdge{% endblock %}
 
 {% block page_title %}Trade Book{% endblock %}
 
 {% block content %}
+{% set single_account = selected_account_ids|length == 1 %}
+{# Explicit full string, NOT badge('default', 'bg-green-500 ...') - see the
+   same comment in orderbook.html; the macro's own bg-oaprimary and an
+   "override" bg-green-500 are both utility-layer classes for the same
+   property, and oaprimary compiles later, so it silently wins regardless of
+   class-attribute order. #}
+{% set BUY_BADGE = 'inline-flex items-center justify-center rounded-full border border-transparent px-2 py-0.5 text-xs font-medium w-fit whitespace-nowrap shrink-0 gap-1 overflow-hidden bg-green-500 text-white' %}
 <div class="space-y-6">
     <!-- Header -->
-    <div class="flex justify-between items-center">
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-            <h1 class="text-3xl font-bold">Trade Book</h1>
-            <p class="text-base-content/70 mt-1">
-                {{ "Showing trades for selected account" if single_account else "Showing trades across all accounts" }}
+            <h1 class="text-3xl font-bold tracking-tight">Tradebook</h1>
+            <p class="text-muted-foreground">
+                {% if not selected_account_ids or selected_account_ids|length == accounts|length %}
+                Showing trades across all accounts
+                {% elif single_account %}
+                Showing trades for selected account
+                {% else %}
+                Showing trades for {{ selected_account_ids|length }} selected accounts
+                {% endif %}
             </p>
         </div>
-        
-        <div class="flex gap-2 items-center">
-            <!-- Account Filter Dropdown -->
-            {% if accounts|length > 1 %}
-            <select class="select select-bordered select-sm h-9 min-w-[180px]" onchange="window.location.href = this.value">
-                <option value="{{ url_for('trading.tradebook') }}" {{ 'selected' if not single_account else '' }}>All Accounts</option>
-                {% for account in accounts %}
-                <option value="{{ url_for('trading.tradebook', account=account.id) }}" {{ 'selected' if single_account and selected_account_id == account.id else '' }}>
-                    {{ account.account_name }}
-                </option>
-                {% endfor %}
-            </select>
-            {% endif %}
 
-            <button onclick="location.reload()" class="btn btn-primary btn-sm h-9">
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <div class="flex items-center gap-2 flex-wrap">
+            <!-- Account Filter -->
+            {{ account_filter(accounts, selected_account_ids, 'trading.tradebook') }}
+
+            <button onclick="location.reload()" class="{{ button('outline', 'sm') }}">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                 </svg>
                 Refresh
             </button>
 
-            <button onclick="exportToCSV('tradebook')" class="btn btn-success btn-sm h-9">
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <button onclick="exportToCSV('tradebook')" class="{{ button('outline', 'sm') }}">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                 </svg>
-                Export CSV
+                Export
             </button>
         </div>
     </div>
 
+    <!-- Historical filters (fork-only): a date range other than today
+         switches from the live tradebook() call above to the ledger-backed
+         /api/v1/pnl/trades per account (see app/utils/tradebook_combined.py
+         and OpenAlgo's own isHistorical switch in TradeBook.tsx). Segment/
+         Symbol apply on Fetch, same as OpenAlgo's own explicit-Fetch UX. -->
+    <div class="{{ card() }}">
+        <div class="{{ card_content('pt-6') }}">
+            <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-end gap-4">
+                <div class="form-control flex-1">
+                    <label class="label"><span class="label-text">Segment</span></label>
+                    <select id="tbSegment" class="select select-bordered select-sm">
+                        <option value="">All</option>
+                        <option value="equity">Equity</option>
+                        <option value="fno">Futures &amp; Options</option>
+                        <option value="currency">Currency</option>
+                        <option value="commodity">Commodity</option>
+                        <option value="mutual_fund">Mutual Funds</option>
+                    </select>
+                </div>
+                <div class="form-control flex-1">
+                    <label class="label"><span class="label-text">Symbol</span></label>
+                    <input type="text" id="tbSymbol" placeholder="e.g. INFY" class="input input-bordered input-sm">
+                </div>
+                <div class="form-control flex-1">
+                    <label class="label"><span class="label-text">Strategy</span></label>
+                    <select id="tbStrategy" class="select select-bordered select-sm">
+                        <option value="">All</option>
+                    </select>
+                </div>
+                <div class="form-control flex-1">
+                    <label class="label"><span class="label-text">Start date</span></label>
+                    <input type="date" id="tbStartDate" class="input input-bordered input-sm">
+                </div>
+                <div class="form-control flex-1">
+                    <label class="label"><span class="label-text">End date</span></label>
+                    <input type="date" id="tbEndDate" class="input input-bordered input-sm">
+                </div>
+                <button type="button" id="tbFetchBtn" class="{{ button('default', 'sm') }}" onclick="fetchTradebookCombined()">
+                    <span id="tbFetchLabel">Fetch</span>
+                </button>
+            </div>
+            <!-- Spacer matches the combined width of Segment+Symbol+Strategy
+                 (3 flex-1 fields) so the chip row lands under Start/End
+                 date (2 flex-1 fields) rather than the far left. -->
+            <div class="flex flex-col sm:flex-row gap-4 mt-4">
+                <div class="hidden sm:block flex-[3]"></div>
+                <div id="tbDatePresets" class="flex flex-wrap gap-2 flex-[2]"></div>
+            </div>
+        </div>
+    </div>
+    <div id="tbFetchError" class="hidden alert alert-error"></div>
+    <div id="tbFailedAccountsWarning" class="hidden alert alert-warning"></div>
+
+    <!-- Heat map: blue by trade count, matching OpenAlgo's own Trade Book
+         heat map. Computed from whatever's currently loaded - the
+         server-rendered live-today trades initially, or the fetched
+         historical/filtered set after Fetch. -->
+    <div id="tbHeatmapCard" class="{{ card() }} hidden">
+        <div class="{{ card_content('pt-6') }}">
+            <h3 class="font-semibold mb-1">Heat Map</h3>
+            <p class="text-sm text-muted-foreground mb-3">Trades per day - darker means more trades. Hover a day for details.</p>
+            <div id="tbHeatmap" class="overflow-x-auto pb-2"></div>
+            <div class="flex items-center gap-2 mt-4 text-xs text-muted-foreground">
+                <span>Fewer</span>
+                <span class="w-4 h-4 rounded-sm" style="background-color: rgba(59, 130, 246, 0.2)"></span>
+                <span class="w-4 h-4 rounded-sm" style="background-color: rgba(59, 130, 246, 0.45)"></span>
+                <span class="w-4 h-4 rounded-sm" style="background-color: rgba(59, 130, 246, 0.7)"></span>
+                <span class="w-4 h-4 rounded-sm" style="background-color: rgba(59, 130, 246, 0.9)"></span>
+                <span>More</span>
+            </div>
+        </div>
+    </div>
+
     {% if tradebook_data %}
-    <!-- Total P&L Summary -->
-    <div class="stats shadow w-full">
-        <div class="stat">
-            <div class="stat-title">Total Trades</div>
-            <div class="stat-value">{{ tradebook_data|length }}</div>
+    {% set buy_count = tradebook_data | selectattr('action', 'equalto', 'BUY') | list | length %}
+    {% set sell_count = tradebook_data | selectattr('action', 'equalto', 'SELL') | list | length %}
+    <!-- Trade Stats Summary -->
+    <div class="grid gap-4 md:grid-cols-3 stat-grid">
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Total Trades</div>
+                <div id="tbStatTotal" class="{{ card_title() }} text-2xl">{{ tradebook_data|length }}</div>
+            </div>
         </div>
-        
-        {% set buy_count = tradebook_data | selectattr('action', 'equalto', 'BUY') | list | length %}
-        {% set sell_count = tradebook_data | selectattr('action', 'equalto', 'SELL') | list | length %}
-        
-        <div class="stat">
-            <div class="stat-title">Buy Trades</div>
-            <div class="stat-value text-success">{{ buy_count }}</div>
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Buy Trades</div>
+                <div id="tbStatBuy" class="{{ card_title() }} text-2xl text-green-600 flex items-center gap-2">
+                    {{ trending_up('h-5 w-5') }}<span>{{ buy_count }}</span>
+                </div>
+            </div>
         </div>
-        
-        <div class="stat">
-            <div class="stat-title">Sell Trades</div>
-            <div class="stat-value text-error">{{ sell_count }}</div>
-        </div>
-        
-        <div class="stat">
-            <div class="stat-title">Net P&L</div>
-            <div class="stat-value {{ 'text-success' if total_pnl >= 0 else 'text-error' }}">
-                ₹{{ "%.2f"|format(total_pnl) }}
+        <div class="{{ card() }}">
+            <div class="{{ card_header('pb-2') }}">
+                <div class="{{ card_description() }}">Sell Trades</div>
+                <div id="tbStatSell" class="{{ card_title() }} text-2xl text-red-600 flex items-center gap-2">
+                    {{ trending_down('h-5 w-5') }}<span>{{ sell_count }}</span>
+                </div>
             </div>
         </div>
     </div>
 
     <!-- Trades Table -->
-    <div class="card bg-base-100 shadow-xl">
-        <div class="card-body">
-            <h2 class="card-title">Executed Trades</h2>
-            
+    <div class="{{ card() }}">
+        <div class="{{ card_content('pt-6') }}">
+            <h2 id="tbTableHeading" class="font-semibold mb-3">Executed Trades</h2>
+
             <div class="overflow-x-auto">
-                <table class="table table-sm">
+                <table class="table table-sm table-cards">
                     <thead>
                         <tr>
                             <th>Time</th>
@@ -95,17 +175,18 @@
                             <th>Avg Price</th>
                             <th>Trade Value</th>
                             <th>Order ID</th>
+                            <th>Strategy</th>
                         </tr>
                     </thead>
-                    <tbody>
+                    <tbody id="tbTableBody">
                         {% for trade in tradebook_data %}
                         <tr class="hover">
-                            <td class="text-xs">{{ trade.timestamp if trade.timestamp else trade.filltime if trade.filltime else '-' }}</td>
+                            <td class="text-xs">{{ (trade.timestamp or trade.filltime) | date_time }}</td>
                             {% if not single_account %}
                             <td>
                                 <div class="flex items-center gap-2">
                                     {{ account_dot(trade.account_id, trade.account_name + ' · ' + trade.broker) }}
-                                    <div>
+                                    <div data-pv="account">
                                         <div class="text-xs font-medium">{{ trade.account_name }}</div>
                                         <div class="text-xs opacity-50">{{ trade.broker }}</div>
                                     </div>
@@ -115,15 +196,21 @@
                             <td class="font-semibold">{{ trade.symbol }}</td>
                             <td>{{ trade.exchange }}</td>
                             <td>
-                                <span class="badge {{ 'badge-success' if trade.action == 'BUY' else 'badge-error' }} badge-sm">
+                                <span class="{{ BUY_BADGE if trade.action == 'BUY' else badge('destructive', 'gap-1') }}">
+                                    {{ trending_up('h-3 w-3') if trade.action == 'BUY' else trending_down('h-3 w-3') }}
                                     {{ trade.action }}
                                 </span>
                             </td>
                             <td>{{ trade.product }}</td>
-                            <td class="font-mono">{{ trade.quantity }}</td>
-                            <td class="font-mono">₹{{ "%.2f"|format(trade.average_price|float) if trade.average_price else "0.00" }}</td>
-                            <td class="font-mono">₹{{ "%.2f"|format(trade.trade_value|float) if trade.trade_value else "0.00" }}</td>
+                            <td class="font-mono" data-pv="qty">{{ trade.quantity }}</td>
+                            <td class="font-mono" data-pv="avgprice">₹{{ "%.2f"|format(trade.average_price|float) if trade.average_price else "0.00" }}</td>
+                            <td class="font-mono" data-pv="value">₹{{ "%.2f"|format(trade.trade_value|float) if trade.trade_value else "0.00" }}</td>
                             <td class="font-mono text-xs">{{ trade.orderid }}</td>
+                            <!-- Live-today trades have no way to carry a strategy tag
+                                 (see calendar_heatmap.js-adjacent JS comments below) -
+                                 the manual-tag fallback only applies to historical
+                                 (Fetch-loaded) rows, rendered by tbRenderTable in JS. -->
+                            <td class="text-xs text-muted-foreground">-</td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -134,13 +221,13 @@
     
     {% else %}
     <!-- No Trades -->
-    <div class="card bg-base-100 shadow-xl">
-        <div class="card-body text-center py-16">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-20 w-20 mx-auto mb-4 text-base-content/30" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+    <div class="{{ card() }}">
+        <div class="{{ card_content() }} text-center py-16">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-20 w-20 mx-auto mb-4 text-muted-foreground/40" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
             </svg>
             <h2 class="text-2xl font-bold mb-2">No Trades Found</h2>
-            <p class="text-base-content/70 max-w-md mx-auto">
+            <p class="text-muted-foreground max-w-md mx-auto">
                 {% if accounts|length == 0 %}
                 You need to add a trading account first to view trades.
                 {% else %}
@@ -149,8 +236,8 @@
             </p>
             {% if accounts|length == 0 %}
             <div class="mt-6">
-                <a href="{{ url_for('accounts.add') }}" class="btn btn-primary">
-                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <a href="{{ url_for('accounts.add') }}" class="{{ button('default') }}">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
                     </svg>
                     Add Account
@@ -162,8 +249,310 @@
     {% endif %}
 </div>
 
+<script src="{{ url_for('static', filename='js/calendar_heatmap.js') }}?v={{ asset_version('js/calendar_heatmap.js') }}"></script>
+<script src="{{ url_for('static', filename='js/date_range_presets.js') }}?v={{ asset_version('js/date_range_presets.js') }}"></script>
+<script src="{{ url_for('static', filename='js/format_time.js') }}?v={{ asset_version('js/format_time.js') }}"></script>
 <script>
 // Auto-refresh disabled - use manual refresh button instead
+
+// The server-rendered live-today trades, embedded so the heat map can be
+// computed on load without an extra request - the initial Jinja-rendered
+// table itself is untouched (see tradebook() route). A Fetch click below
+// replaces both the table and this variable with the new endpoint's data.
+let tbLastTrades = {{ tradebook_data | tojson }};
+
+// Mirrors OpenAlgo's EXCHANGE_SEGMENT_MAP/segmentOf (TradeBook.tsx) - a
+// live-today trade has no `segment` field at all (the broker's own
+// tradebook API doesn't have this concept), so it's derived from exchange;
+// historical rows from /pnl/trades already carry the real stored value.
+const TB_EXCHANGE_SEGMENT_MAP = {
+    NSE: 'equity', BSE: 'equity', NFO: 'fno', BFO: 'fno',
+    CDS: 'currency', BCD: 'currency', MCX: 'commodity', NCDEX: 'commodity', NCO: 'commodity',
+};
+function tbSegmentOf(trade) {
+    return trade.segment || TB_EXCHANGE_SEGMENT_MAP[trade.exchange];
+}
+
+function tbDateKeyOf(timestamp) {
+    if (!timestamp) return '';
+    const isoMatch = String(timestamp).match(/^(\d{4}-\d{2}-\d{2})/);
+    if (isoMatch) return isoMatch[1];
+    const d = new Date(timestamp);
+    return isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-CA');
+}
+
+function tbTodayStr() {
+    return new Date().toISOString().split('T')[0];
+}
+function tbSevenDaysAgoStr() {
+    const d = new Date();
+    d.setDate(d.getDate() - 7);
+    return d.toISOString().split('T')[0];
+}
+
+function tbSelectedAccountIds() {
+    const boxes = document.querySelectorAll('#accountFilterDropdown .account-filter-checkbox');
+    const checked = document.querySelectorAll('#accountFilterDropdown .account-filter-checkbox:checked');
+    if (boxes.length === 0 || checked.length === boxes.length) return [];
+    return Array.prototype.map.call(checked, cb => cb.value);
+}
+
+function tbApplyFilters(trades) {
+    const segment = document.getElementById('tbSegment').value;
+    const symbol = document.getElementById('tbSymbol').value.trim().toUpperCase();
+    const strategy = document.getElementById('tbStrategy').value;
+    return trades.filter(t => {
+        if (segment && tbSegmentOf(t) !== segment) return false;
+        // Strategy only ever exists on historical rows (same reasoning as
+        // OpenAlgo's own TradeBook.tsx) - a live row simply never matches
+        // once a specific strategy is picked, which is correct.
+        if (strategy && t.strategy !== strategy) return false;
+        if (symbol && !(t.symbol || '').toUpperCase().includes(symbol)) return false;
+        return true;
+    });
+}
+
+// Populates the Strategy filter's options from this account selection's
+// own strategy book - same pattern as pnl_history.html.
+async function loadTbStrategyOptions() {
+    const selectEl = document.getElementById('tbStrategy');
+    const params = new URLSearchParams();
+    tbSelectedAccountIds().forEach(id => params.append('account', id));
+    try {
+        const response = await fetch(`{{ url_for('trading.strategy_legs_combined') }}?${params.toString()}`);
+        const result = await response.json();
+        if (result.status !== 'success') return;
+        const names = Array.from(new Set((result.data.legs || []).map(leg => leg.strategy))).sort();
+        selectEl.innerHTML = '<option value="">All</option>' +
+            names.map(name => `<option value="${name}">${name}</option>`).join('');
+    } catch (e) {
+        // Best-effort - see the identical comment in pnl_history.html.
+    }
+}
+
+function tbRenderHeatmap(trades) {
+    const startDate = document.getElementById('tbStartDate').value || tbSevenDaysAgoStr();
+    const endDate = document.getElementById('tbEndDate').value || tbTodayStr();
+    const counts = {};
+    trades.forEach(t => {
+        const key = tbDateKeyOf(t.timestamp || t.filltime);
+        if (!key) return;
+        counts[key] = (counts[key] || 0) + 1;
+    });
+    const days = Object.keys(counts).map(date => ({
+        date, value: counts[date], tooltip: `${date}: ${counts[date]} trade${counts[date] === 1 ? '' : 's'}`,
+    }));
+    const heatmapCard = document.getElementById('tbHeatmapCard');
+    if (!heatmapCard) return;
+    heatmapCard.classList.toggle('hidden', days.length === 0);
+    if (days.length > 0) {
+        renderCalendarHeatmap('tbHeatmap', days, startDate, endDate, tradeCountHeatColor);
+    }
+}
+
+function tbFormatRupee(value) {
+    return `₹${Number(value || 0).toFixed(2)}`;
+}
+
+// Manual strategy-tag fallback state (fork-only - proxies to OpenAlgo's
+// own PATCH /api/v1/pnl/trades/<id>/strategy). Keyed by "accountId:tradeId"
+// since a trade id is only unique within one account's own tradebook.db,
+// same reasoning as the CSV import proxy needing an explicit account_id.
+let tbEditingKey = null;
+let tbLastRenderedTrades = [];
+
+function tbEditKey(trade) {
+    return `${trade.account_id}:${trade.id}`;
+}
+
+function tbStartEditTag(accountId, tradeId) {
+    tbEditingKey = `${accountId}:${tradeId}`;
+    tbRenderTable(tbLastRenderedTrades);
+    const input = document.querySelector(`[data-tag-input="${tbEditingKey}"]`);
+    if (input) input.focus();
+}
+
+function tbCancelEditTag() {
+    tbEditingKey = null;
+    tbRenderTable(tbLastRenderedTrades);
+}
+
+async function tbSaveTag(accountId, tradeId) {
+    const input = document.querySelector(`[data-tag-input="${accountId}:${tradeId}"]`);
+    const value = (input ? input.value : '').trim();
+    const errorEl = document.getElementById('tbFetchError');
+    errorEl.classList.add('hidden');
+    if (!value) {
+        errorEl.textContent = 'Strategy cannot be empty';
+        errorEl.classList.remove('hidden');
+        return;
+    }
+    try {
+        const response = await fetch('{{ url_for("trading.set_trade_strategy") }}', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ account_id: accountId, trade_id: tradeId, strategy: value }),
+        });
+        const result = await response.json();
+        if (result.status !== 'success') {
+            errorEl.textContent = result.message || 'Failed to save strategy tag';
+            errorEl.classList.remove('hidden');
+            return;
+        }
+        const applyTag = t => (t.account_id === accountId && t.id === tradeId) ? { ...t, strategy: result.data.strategy } : t;
+        tbLastRenderedTrades = tbLastRenderedTrades.map(applyTag);
+        tbLastTrades = tbLastTrades.map(applyTag);
+        tbEditingKey = null;
+        tbRenderTable(tbLastRenderedTrades);
+    } catch (e) {
+        errorEl.textContent = 'Failed to save strategy tag';
+        errorEl.classList.remove('hidden');
+    }
+}
+
+// Manual strategy-tag fallback cell (fork-only) - only meaningful for
+// historical rows, which is all tbRenderTable ever renders (the live,
+// server-rendered Jinja rows above always show a plain "-" instead, since
+// they have no `id`/`account_id` pair to address).
+function tbRenderStrategyCell(trade) {
+    if (trade.id === undefined || trade.id === null) return '-';
+    const key = tbEditKey(trade);
+    if (tbEditingKey === key) {
+        return `
+            <div class="flex items-center gap-1">
+                <input data-tag-input="${key}" value="${trade.strategy || ''}" placeholder="Strategy name"
+                       class="input input-bordered input-xs w-28"
+                       onkeydown="if(event.key==='Enter')tbSaveTag(${trade.account_id},${trade.id});if(event.key==='Escape')tbCancelEditTag();">
+                <button type="button" class="btn btn-ghost btn-xs" onclick="tbSaveTag(${trade.account_id},${trade.id})">✓</button>
+                <button type="button" class="btn btn-ghost btn-xs" onclick="tbCancelEditTag()">✕</button>
+            </div>
+        `;
+    }
+    return `
+        <button type="button" class="text-xs hover:underline"
+                onclick="tbStartEditTag(${trade.account_id},${trade.id})">
+            ${trade.strategy || '<span class="text-muted-foreground">+ Tag</span>'}
+        </button>
+    `;
+}
+
+function tbRenderTable(trades) {
+    tbLastRenderedTrades = trades;
+    // The "No Trades" empty state (tradebook.html's other Jinja branch)
+    // doesn't render the stats cards or table at all - a Fetch that lands
+    // on that branch's page (today's live view had zero trades) has
+    // nothing to inject into. Historical results in that case are still
+    // visible via the heat map's tooltips would need a page with the
+    // table present; treat this as a known limitation of staying additive
+    // to the existing page rather than restructuring its empty-state
+    // toggle.
+    const body = document.getElementById('tbTableBody');
+    if (!body) return;
+
+    const accountIds = new Set(trades.map(t => String(t.account_id)));
+    const showAccountCol = accountIds.size > 1;
+    const buyCount = trades.filter(t => t.action === 'BUY').length;
+    const sellCount = trades.length - buyCount;
+
+    document.getElementById('tbStatTotal').textContent = trades.length;
+    document.getElementById('tbStatBuy').querySelector('span').textContent = buyCount;
+    document.getElementById('tbStatSell').querySelector('span').textContent = sellCount;
+
+    if (trades.length === 0) {
+        body.innerHTML = `<tr><td colspan="${showAccountCol ? 10 : 9}" class="text-center text-muted-foreground py-8">No trades match these filters</td></tr>`;
+        return;
+    }
+    body.innerHTML = trades.map(t => `
+        <tr class="hover">
+            <td class="text-xs">${formatDateTime(t.timestamp || t.filltime)}</td>
+            ${showAccountCol ? `<td class="text-xs">${t.account_name || ''}</td>` : ''}
+            <td class="font-semibold">${t.symbol || ''}</td>
+            <td>${t.exchange || ''}</td>
+            <td>${t.action || ''}</td>
+            <td>${t.product || ''}</td>
+            <td class="font-mono">${t.quantity || ''}</td>
+            <td class="font-mono">${tbFormatRupee(t.average_price)}</td>
+            <td class="font-mono">${tbFormatRupee(t.trade_value)}</td>
+            <td class="font-mono text-xs">${t.orderid || ''}</td>
+            <td>${tbRenderStrategyCell(t)}</td>
+        </tr>
+    `).join('');
+}
+
+async function fetchTradebookCombined() {
+    const startDate = document.getElementById('tbStartDate').value;
+    const endDate = document.getElementById('tbEndDate').value;
+    const errorEl = document.getElementById('tbFetchError');
+    const failedEl = document.getElementById('tbFailedAccountsWarning');
+    const fetchBtn = document.getElementById('tbFetchBtn');
+    const fetchLabel = document.getElementById('tbFetchLabel');
+
+    errorEl.classList.add('hidden');
+    failedEl.classList.add('hidden');
+    fetchBtn.disabled = true;
+    fetchLabel.textContent = 'Loading...';
+
+    const params = new URLSearchParams();
+    if (startDate) params.set('start_date', startDate);
+    if (endDate) params.set('end_date', endDate);
+    tbSelectedAccountIds().forEach(id => params.append('account', id));
+
+    try {
+        const response = await fetch(`{{ url_for('trading.tradebook_combined') }}?${params.toString()}`);
+        const result = await response.json();
+        if (result.status !== 'success') {
+            throw new Error(result.message || 'Failed to fetch trades');
+        }
+        tbLastTrades = result.data.trades || [];
+        const filtered = tbApplyFilters(tbLastTrades);
+        tbRenderTable(filtered);
+        tbRenderHeatmap(filtered);
+
+        const failedAccounts = result.data.failed_accounts || [];
+        if (failedAccounts.length > 0) {
+            failedEl.textContent = `Could not fetch data for: ${failedAccounts.join(', ')}.`;
+            failedEl.classList.remove('hidden');
+        }
+    } catch (e) {
+        errorEl.textContent = e.message || 'Failed to fetch trades';
+        errorEl.classList.remove('hidden');
+    } finally {
+        fetchBtn.disabled = false;
+        fetchLabel.textContent = 'Fetch';
+    }
+}
+
+// Quick date-range chips (fork-only, app/static/js/date_range_presets.js).
+// Picking one fills both date fields and fetches immediately; editing
+// either field by hand clears the active highlight.
+let tbActiveDatePreset = null;
+
+function tbRenderDatePresets() {
+    renderDateRangePresets('tbDatePresets', tbActiveDatePreset, tbApplyDatePreset);
+}
+
+function tbApplyDatePreset(start, end, key) {
+    document.getElementById('tbStartDate').value = start;
+    document.getElementById('tbEndDate').value = end;
+    tbActiveDatePreset = key;
+    tbRenderDatePresets();
+    fetchTradebookCombined();
+}
+
+function tbClearDatePreset() {
+    tbActiveDatePreset = null;
+    tbRenderDatePresets();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('tbStartDate').value = tbTodayStr();
+    document.getElementById('tbEndDate').value = tbTodayStr();
+    document.getElementById('tbStartDate').addEventListener('change', tbClearDatePreset);
+    document.getElementById('tbEndDate').addEventListener('change', tbClearDatePreset);
+    tbRenderDatePresets();
+    tbRenderHeatmap(tbLastTrades);
+    loadTbStrategyOptions();
+});
 
 function exportToCSV(type) {
     // Get the table
