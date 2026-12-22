@@ -9,6 +9,8 @@
 {% macro signed_pct(value, undefined_text='0.00') %}{% if value is not defined or value is none %}{{ undefined_text }}%{% else %}{{ "+" if value > 0 else "" }}{{ "%.2f"|format(value) }}%{% endif %}{% endmacro %}
 {# The sign goes before the rupee sign (-₹3,752.57, never ₹-3,752.57). #}
 {% macro fmt_currency(value, undefined_text='0.00') %}{% if value is not defined or value is none %}₹{{ undefined_text }}{% elif value < 0 %}-₹{{ (-value)|inr }}{% else %}₹{{ value|inr }}{% endif %}{% endmacro %}
+{# Whole rupees, no decimals: the broker's own Invested is shown that way, and qty x avg can't match it to the paisa anyway. #}
+{% macro fmt_whole(value) %}{% set r = (value|round(0)) %}{% if r < 0 %}-₹{{ ((-r)|inr)[:-3] }}{% else %}₹{{ (r|inr)[:-3] }}{% endif %}{% endmacro %}
 {% macro fmt_qty(value) %}{{ ((value or 0)|float|inr)[:-3] }}{% endmacro %}
 {# Holdings.tsx's footer P&L cell manually concatenates a "+" sign that
    formatCurrency() itself never adds (`${sign}${formatCurrency(value)}`) -
@@ -97,7 +99,7 @@
     <!-- Summary, phones: one card like the broker apps. -->
     <div class="summary-card md:hidden">
         <div class="flex justify-between">
-            <div><div class="summary-label">Invested</div><div class="summary-big" data-stat="invested" data-pv="value">{{ fmt_currency(statistics.totalinvvalue) }}</div></div>
+            <div><div class="summary-label">Invested</div><div class="summary-big" data-stat="invested" data-pv="value">{{ fmt_whole(statistics.totalinvvalue) }}</div></div>
             <div class="text-right"><div class="summary-label">Current</div><div class="summary-big" data-stat="current" data-pv="value">{{ fmt_currency(statistics.totalholdingvalue) }}</div></div>
         </div>
         <hr>
@@ -115,7 +117,7 @@
         <div class="{{ card() }}">
             <div class="{{ card_header('pb-2') }}">
                 <div class="{{ card_description() }}">Invested</div>
-                <div id="statInvested" data-stat="invested" data-pv="value" class="{{ card_title() }} text-2xl">{{ fmt_currency(statistics.totalinvvalue) }}</div>
+                <div id="statInvested" data-stat="invested" data-pv="value" class="{{ card_title() }} text-2xl">{{ fmt_whole(statistics.totalinvvalue) }}</div>
             </div>
         </div>
         <div class="{{ card() }}">
@@ -239,7 +241,7 @@
                                letting an old number pass for a current one. #}
                             <td class="ltp-cell font-mono text-right whitespace-nowrap"{% if holding.price_stale %} title="Price may be stale: {{ holding.price_source or 'account' }}{% if holding.price_asof %}, as of {{ holding.price_asof }}{% endif %}"{% endif %}>{% if holding.price_stale and holding.ltp %}<span class="row-warn" aria-label="Price may be stale"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg></span>{% endif %}<span class="ltp-text">{{ fmt_currency(holding.ltp|float) if holding.ltp else "-" }}</span><span class="m-pct md:hidden {{ pct_class(holding.day_change_percent) }}">({{ signed_pct(holding.day_change_percent, undefined_text="–") if holding.day_change_percent is defined else "–" }})</span></td>
                             <td class="product-cell"><span class="{{ badge('secondary') }}">{{ holding.product }}</span></td>
-                            <td class="invested-cell font-mono text-right" data-pv="value">{{ fmt_currency(holding.invested) }}</td>
+                            <td class="invested-cell font-mono text-right" data-pv="value">{{ fmt_whole(holding.invested) }}</td>
                             <td class="current-cell font-mono text-right" data-pv="value">{{ fmt_currency(holding.current) }}</td>
                             {% set row_pnl_positive = holding.pnl|float >= 0 %}
                             <td class="pnl-cell text-right font-medium whitespace-nowrap {{ 'text-green-600' if row_pnl_positive else 'text-red-600' }}" data-pv="pnl">
@@ -310,7 +312,7 @@
                                before Invested instead of hugging the boundary right next to
                                it, the way a single wide colspan cell does. #}
                             <td colspan="6" class="text-right font-normal text-muted-foreground">Total:</td>
-                            <td id="footInvested" class="font-mono text-right font-bold" data-pv="value">{{ fmt_currency(statistics.totalinvvalue) }}</td>
+                            <td id="footInvested" class="font-mono text-right font-bold" data-pv="value">{{ fmt_whole(statistics.totalinvvalue) }}</td>
                             <td id="footCurrent" class="font-mono text-right font-bold" data-pv="value">{{ fmt_currency(statistics.totalholdingvalue) }}</td>
                             {# text-green-600/text-red-600 (literal), not text-success/text-error
                                (DaisyUI tokens) - matches Holdings.tsx's real footer cells
@@ -542,6 +544,7 @@ const HOLDINGS_STORAGE_KEY = 'algomirror_holdings_prefs';
 // since renderMergedView() needs it too.
 // The sign goes before the rupee sign: -₹3,752.57. signedINR/signedPct add "+" to gains.
 const formatINR = (value) => (value < 0 ? '-' : '') + '₹' + Math.abs(value).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const formatWhole = (value) => (value < 0 ? '-' : '') + '₹' + Math.abs(Math.round(value)).toLocaleString('en-IN');
 const signedINR = (value) => (value > 0 ? '+' : '') + formatINR(value);
 const signedPct = (value) => (value > 0 ? '+' : value < 0 ? '-' : '') + Math.abs(value).toFixed(2) + '%';
 const formatQty = (value) => Math.round(value).toLocaleString('en-IN');
@@ -729,9 +732,9 @@ function recomputeSummaryStats() {
         el.classList.toggle('border-red-500/30', !positive);
     };
 
-    setStat('invested', formatINR(invested));
+    setStat('invested', formatWhole(invested));
     setStat('current', formatINR(current));
-    setText('footInvested', formatINR(invested));
+    setText('footInvested', formatWhole(invested));
     setText('footCurrent', formatINR(current));
     setStat('totalpnl', signedINR(pnl), pnl);
     setStat('totalpct', '(' + signedPct(pnlPct) + ')', pnlPct);
@@ -1266,7 +1269,7 @@ function renderMergedView() {
         const avgCell = merged.querySelector('.avgprice-cell');
         if (avgCell) avgCell.textContent = formatINR(avgPrice);
         const investedCell = merged.querySelector('.invested-cell');
-        if (investedCell) investedCell.textContent = formatINR(invested);
+        if (investedCell) investedCell.textContent = formatWhole(invested);
         const currentCell = merged.querySelector('.current-cell');
         if (currentCell) currentCell.textContent = formatINR(current);
         const pnlCell = merged.querySelector('.pnl-cell');
